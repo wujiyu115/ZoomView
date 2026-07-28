@@ -66,10 +66,12 @@ flutter_launcher_icons:
   android: true
   ios: true
   image_path: "assets/icon/icon.png"
+  # iOS masks the icon itself, so it needs a full-bleed square source —
+  # a pre-rounded one leaves the flattened background showing as a rim.
+  image_path_ios: "assets/icon/icon_ios.png"
   adaptive_icon_background: "#1E1E1E"
   adaptive_icon_foreground: "assets/icon/icon.png"
   remove_alpha_ios: true
-  background_color_ios: "#4FA8FC"
 
 flutter:
   generate: true
