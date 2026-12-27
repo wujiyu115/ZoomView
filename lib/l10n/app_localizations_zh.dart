@@ -317,4 +317,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get showZoomBarSubtitle => '在浏览器底部显示缩放控件';
+
+  @override
+  String get editBookmark => '编辑书签';
+
+  @override
+  String get bookmarkTitle => '标题';
+
+  @override
+  String get bookmarkUrl => '网址';
+
+  @override
+  String get invalidBookmarkUrl => '请输入有效的 HTTP 或 HTTPS 网址';
+
+  @override
+  String get retryDownload => '重新下载';
+
+  @override
+  String get downloadRetryFailed => '无法开始下载';
 }

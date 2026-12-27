@@ -76,6 +76,32 @@ void main() {
       expect(bookmarks.first.folderId, folderId);
     });
 
+    test('updateBookmark keeps folder, order and creation time', () async {
+      final folderId = await repo.createFolder('Dev');
+      final firstId = await repo.addBookmark(
+        'A',
+        'https://a.com',
+        folderId: folderId,
+      );
+      final secondId = await repo.addBookmark(
+        'B',
+        'https://b.com',
+        folderId: folderId,
+      );
+      await repo.reorderBookmarks([firstId, secondId]);
+      final before = await repo.getBookmarks(folderId: folderId);
+
+      await repo.updateBookmark(firstId, 'Alpha', 'https://alpha.com');
+
+      final after = await repo.getBookmarks(folderId: folderId);
+      expect(after.map((b) => b.id), [firstId, secondId]);
+      expect(after.map((b) => b.title), ['Alpha', 'B']);
+      expect(after.first.url, 'https://alpha.com');
+      expect(after.first.folderId, folderId);
+      expect(after.first.sortOrder, before.first.sortOrder);
+      expect(after.first.createdAt, before.first.createdAt);
+    });
+
     test('deleteBookmark', () async {
       await repo.addBookmark('Test', 'https://test.com');
       final bookmarks = await repo.getBookmarks();
@@ -109,9 +135,7 @@ void main() {
       final before = await repo.getBookmarks(folderId: folderId);
       final titles = before.map((b) => b.title).toList();
 
-      await repo.reorderBookmarks(
-        before.reversed.map((b) => b.id!).toList(),
-      );
+      await repo.reorderBookmarks(before.reversed.map((b) => b.id!).toList());
 
       final after = await repo.getBookmarks(folderId: folderId);
       expect(after.map((b) => b.title), titles.reversed);

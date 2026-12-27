@@ -64,7 +64,7 @@ class TabModel {
         'url': url,
         'title': title,
         'zoomLevel': zoomLevel,
-        'scrollPosition': scrollPosition,
+        'scrollPosition': url.isEmpty || showStartPage ? 0.0 : scrollPosition,
         'lastViewedAt': lastViewedAt.toIso8601String(),
       };
 
@@ -80,7 +80,9 @@ class TabModel {
       url: url,
       title: url.isEmpty || storedTitle is! String ? '' : storedTitle,
       zoomLevel: storedZoom is num ? storedZoom.toDouble() : 1.0,
-      scrollPosition: storedScroll is num ? storedScroll.toDouble() : 0,
+      scrollPosition: url.isEmpty || storedScroll is! num
+          ? 0
+          : storedScroll.toDouble(),
       lastViewedAt:
           storedViewed is String ? DateTime.tryParse(storedViewed) : null,
       showStartPage: url.isEmpty,

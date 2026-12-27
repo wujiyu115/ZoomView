@@ -107,6 +107,22 @@ class _MemoryBookmarks extends BookmarkRepository {
   }
 
   @override
+  Future<void> updateBookmark(int id, String title, String url) async {
+    final index = items.indexWhere((bookmark) => bookmark.id == id);
+    if (index < 0) return;
+    final old = items[index];
+    items[index] = Bookmark(
+      id: old.id,
+      title: title,
+      url: url,
+      favicon: old.favicon,
+      folderId: old.folderId,
+      sortOrder: old.sortOrder,
+      createdAt: old.createdAt,
+    );
+  }
+
+  @override
   Future<void> deleteBookmark(int id) async {
     items.removeWhere((bookmark) => bookmark.id == id);
   }
@@ -197,6 +213,22 @@ void main() {
         .toList();
   }
 
+  Finder editField(int index) {
+    return find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        )
+        .at(index);
+  }
+
+  Future<void> openEditDialog(WidgetTester tester, String title) async {
+    await tester.longPress(find.text(title));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit Bookmark'));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('dragging a bookmark inside a folder persists the new order', (
     tester,
   ) async {
@@ -272,6 +304,157 @@ void main() {
 
     expect(await titles(tester), before);
     expect(find.text('Couldn’t save the bookmark order'), findsOneWidget);
+  });
+
+  testWidgets('editing prefills fields and normalizes a bare domain', (
+    tester,
+  ) async {
+    final folderId = await seedFolderWithBookmarks();
+    final before = await repo.getBookmarks(folderId: folderId);
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+
+    await openEditDialog(tester, 'Alpha');
+    final fields = tester
+        .widgetList<TextField>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextField),
+          ),
+        )
+        .toList();
+    expect(fields[0].controller!.text, 'Alpha');
+    expect(fields[1].controller!.text, 'https://alpha.com');
+
+    await tester.enterText(editField(0), 'Alpha Renamed');
+    await tester.enterText(editField(1), 'example.com/docs');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    final saved = await repo.getBookmarks(folderId: folderId);
+    expect(saved.map((b) => b.id), before.map((b) => b.id));
+    final updated = saved.firstWhere((b) => b.title == 'Alpha Renamed');
+    expect(updated.url, 'https://example.com/docs');
+    expect(updated.folderId, folderId);
+    expect(find.text('Alpha Renamed'), findsOneWidget);
+  });
+
+  testWidgets('editing rejects an invalid URL and keeps the dialog open', (
+    tester,
+  ) async {
+    final folderId = await seedFolderWithBookmarks();
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+
+    await openEditDialog(tester, 'Alpha');
+    await tester.enterText(editField(1), 'ftp://example.com');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enter a valid HTTP or HTTPS address'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    final saved = await repo.getBookmarks(folderId: folderId);
+    expect(
+      saved.firstWhere((b) => b.title == 'Alpha').url,
+      'https://alpha.com',
+    );
+  });
+
+  testWidgets('editing rejects an empty title', (tester) async {
+    final folderId = await seedFolderWithBookmarks();
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+
+    await openEditDialog(tester, 'Alpha');
+    await tester.enterText(editField(0), '   ');
+    await tester.enterText(editField(1), 'https://changed.com');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsOneWidget);
+    final saved = await repo.getBookmarks(folderId: folderId);
+    final original = saved.firstWhere((b) => b.title == 'Alpha');
+    expect(original.title, 'Alpha');
+    expect(original.url, 'https://alpha.com');
+  });
+
+  testWidgets('editing during search keeps the query and refreshes results', (
+    tester,
+  ) async {
+    final folderId = await seedFolderWithBookmarks();
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'alpha');
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha'), findsOneWidget);
+
+    await openEditDialog(tester, 'Alpha');
+    await tester.enterText(editField(0), 'Zulu');
+    await tester.enterText(editField(1), 'zulu.com');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha'), findsNothing);
+    expect(find.text('Zulu'), findsNothing);
+    expect(find.text('Bravo'), findsNothing);
+    expect(find.text('Charlie'), findsNothing);
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    final saved = await repo.getBookmarks(folderId: folderId);
+    expect(saved.length, 3);
+    final updated = saved.firstWhere((b) => b.title == 'Zulu');
+    expect(updated.url, 'https://zulu.com');
+  });
+
+  testWidgets('deleting a search result keeps the active search', (
+    tester,
+  ) async {
+    final folderId = await seedFolderWithBookmarks();
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'alpha');
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.text('Alpha'), const Offset(-500, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha'), findsNothing);
+    expect(find.text('Bravo'), findsNothing);
+    expect(find.text('Charlie'), findsNothing);
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    final saved = await repo.getBookmarks(folderId: folderId);
+    expect(saved.map((b) => b.title), unorderedEquals(['Bravo', 'Charlie']));
+  });
+
+  testWidgets('moving a search result keeps the active search', (tester) async {
+    final folderId = await seedFolderWithBookmarks();
+    await pumpScreen(tester);
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'alpha');
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move to Folder'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dev').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha'), findsOneWidget);
+    expect(find.text('Bravo'), findsNothing);
+    expect(find.text('Charlie'), findsNothing);
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    final saved = await repo.getBookmarks(folderId: folderId);
+    expect(saved.length, 3);
+    expect(
+      saved.map((b) => b.title),
+      unorderedEquals(['Alpha', 'Bravo', 'Charlie']),
+    );
   });
 
   testWidgets('tapping a bookmark still returns its url', (tester) async {

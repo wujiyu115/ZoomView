@@ -319,4 +319,22 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get showZoomBarSubtitle =>
       'Show the zoom control at the bottom of the browser';
+
+  @override
+  String get editBookmark => 'Edit Bookmark';
+
+  @override
+  String get bookmarkTitle => 'Title';
+
+  @override
+  String get bookmarkUrl => 'URL';
+
+  @override
+  String get invalidBookmarkUrl => 'Enter a valid HTTP or HTTPS address';
+
+  @override
+  String get retryDownload => 'Retry Download';
+
+  @override
+  String get downloadRetryFailed => 'Couldn’t start the download';
 }

@@ -89,6 +89,10 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
     final state = ref.read(browserProvider);
     final tabs = <TabModel>[];
     for (final tab in state.tabs) {
+      if (tab.showStartPage || tab.url.isEmpty) {
+        tabs.add(tab.copyWith(scrollPosition: 0));
+        continue;
+      }
       final controller = _controllers[tab.id]?.web;
       var scroll = tab.scrollPosition;
       if (controller != null) {

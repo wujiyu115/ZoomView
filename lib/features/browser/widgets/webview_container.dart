@@ -48,6 +48,7 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
   final _findController = FindInteractionController();
   double? _baseScale;
   bool _waitingForViewport = true;
+  bool _waitingBeforeLoad = false;
   bool _applyingZoom = false;
   int _loadId = 0;
   double _appliedZoom = 1.0;
@@ -160,16 +161,19 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
       '''
     (function() {
       var scheme = '${dark ? 'dark' : 'light'}';
-      if (!document.documentElement) return;
-      document.documentElement.style.colorScheme = scheme;
-      if (!document.head) return;
-      var meta = document.querySelector('meta[name="color-scheme"]');
-      if (!meta) {
-        meta = document.createElement('meta');
-        meta.name = 'color-scheme';
-        document.head.appendChild(meta);
+      var root = document.documentElement;
+      if (!root) return;
+      root.style.colorScheme = scheme;
+      if (document.head) {
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (!meta) {
+          meta = document.createElement('meta');
+          meta.name = 'color-scheme';
+          document.head.appendChild(meta);
+        }
+        meta.content = scheme;
       }
-      meta.content = scheme;
+      if (window.__zoomviewSyncColorScheme) window.__zoomviewSyncColorScheme();
     })();
   ''';
 
@@ -182,22 +186,81 @@ ${_pageTheme(dark)}
 (function() {
   var scheme = '${dark ? 'dark' : 'light'}';
   var orig = window.matchMedia;
-  window.matchMedia = function(q) {
-    var result = orig.call(window, q);
-    if (q.indexOf('prefers-color-scheme') !== -1) {
-      return new Proxy(result, {
-        get: function(target, prop) {
-          if (prop === 'matches') {
-            var current = document.documentElement?.style.colorScheme || scheme;
-            return q.indexOf(current) !== -1;
-          }
-          var val = target[prop];
-          if (typeof val === 'function') return val.bind(target);
-          return val;
-        }
-      });
+  var registry = [];
+  function currentScheme() {
+    var root = document.documentElement;
+    return (root && root.style.colorScheme) || scheme;
+  }
+  function matchesQuery(q) {
+    return q.indexOf(currentScheme()) !== -1;
+  }
+  function changeEvent(q, matched) {
+    try {
+      return new MediaQueryListEvent('change', {media: q, matches: matched});
+    } catch (e) {
+      var event = new Event('change');
+      event.media = q;
+      event.matches = matched;
+      return event;
     }
-    return result;
+  }
+  // Notification only depends on the effective match, so a repeated sync
+  // without a real change stays silent.
+  function sync() {
+    for (var i = 0; i < registry.length; i++) {
+      var entry = registry[i];
+      var next = matchesQuery(entry.query);
+      if (next === entry.matches) continue;
+      entry.matches = next;
+      for (var j = 0; j < entry.callbacks.length; j++) {
+        try {
+          entry.callbacks[j].call(entry.list, changeEvent(entry.query, next));
+        } catch (e) {}
+      }
+    }
+  }
+  try {
+    Object.defineProperty(window, '__zoomviewSyncColorScheme', {value: sync, configurable: true});
+  } catch (e) {
+    window.__zoomviewSyncColorScheme = sync;
+  }
+  function entryFor(q, target) {
+    for (var i = 0; i < registry.length; i++) {
+      if (registry[i].query === q) return registry[i];
+    }
+    var entry = {query: q, callbacks: [], matches: matchesQuery(q), list: null};
+    // One callback list for both APIs so a listener registered twice fires once.
+    function add(cb) {
+      if (typeof cb === 'function' && entry.callbacks.indexOf(cb) === -1) {
+        entry.callbacks.push(cb);
+      }
+    }
+    function remove(cb) {
+      var i = entry.callbacks.indexOf(cb);
+      if (i !== -1) entry.callbacks.splice(i, 1);
+    }
+    entry.list = new Proxy(target, {
+      get: function(t, prop) {
+        if (prop === 'matches') return matchesQuery(q);
+        if (prop === 'addListener') return add;
+        if (prop === 'removeListener') return remove;
+        if (prop === 'addEventListener') return function(type, listener) {
+          if (type === 'change') add(listener);
+        };
+        if (prop === 'removeEventListener') return function(type, listener) {
+          if (type === 'change') remove(listener);
+        };
+        var val = t[prop];
+        return typeof val === 'function' ? val.bind(t) : val;
+      }
+    });
+    registry.push(entry);
+    return entry;
+  }
+  window.matchMedia = function(q) {
+    var target = orig.call(window, q);
+    if (typeof q !== 'string' || q.indexOf('prefers-color-scheme') === -1) return target;
+    return entryFor(q, target).list;
   };
 })();
     ''',
@@ -388,6 +451,7 @@ ${_pageTheme(dark)}
       onLoadStart: (controller, url) {
         final index = _pageIndex();
         if (index == null || url?.toString() == 'about:blank') return;
+        _waitingBeforeLoad = _waitingForViewport;
         _waitingForViewport = true;
         _baseScale = null;
         _appliedZoom = 1.0;
@@ -576,21 +640,21 @@ ${_pageTheme(dark)}
               _fileNameFromDisposition(contentDisposition) ??
               (url != null ? _extractFileName(url) : 'download');
           widget.onDownloadUrlDetected?.call(url?.toString() ?? '', fileName);
-          final loadId = _loadId;
-          Future.microtask(() async {
-            if (_pageIndex(loadId) == null) return;
-            final canGoBack = await controller.canGoBack();
-            final index = _pageIndex(loadId);
-            if (index == null) return;
-            if (canGoBack) {
-              controller.goBack();
-            } else {
-              controller.loadUrl(
-                urlRequest: URLRequest(url: WebUri('about:blank')),
-              );
-              ref.read(browserProvider.notifier).showStartPageAt(index);
-            }
-          });
+          // CANCEL leaves the page that is on screen, so undo the pending
+          // url/loading that onLoadStart recorded for the download request.
+          WebUri? page;
+          try {
+            page = await controller.getUrl();
+          } catch (_) {}
+          final index = _pageIndex();
+          if (index != null) {
+            final browser = ref.read(browserProvider.notifier);
+            browser.setLoading(index, false);
+            if (page != null) browser.updateUrl(index, page.toString());
+            _waitingForViewport = _waitingBeforeLoad;
+            _baseScale = null;
+            _appliedZoom = ref.read(browserProvider).tabs[index].zoomLevel;
+          }
           return NavigationResponseAction.CANCEL;
         }
         return NavigationResponseAction.ALLOW;

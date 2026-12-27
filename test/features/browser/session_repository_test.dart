@@ -48,6 +48,32 @@ void main() {
     expect(data.activeIndex, 1);
   });
 
+  test('save drops scroll position for start page tabs', () async {
+    await repo.save([
+      TabModel(url: '', showStartPage: true, scrollPosition: 480),
+      TabModel(url: 'https://b.com', scrollPosition: 120),
+    ], 0);
+    final data = await repo.load();
+    expect(data!.tabs[0].showStartPage, isTrue);
+    expect(data.tabs[0].scrollPosition, 0.0);
+    expect(data.tabs[1].scrollPosition, 120.0);
+  });
+
+  test('load clears scroll position on legacy start page tabs', () async {
+    final db = await dbHelper.database;
+    await db.insert(
+      'settings',
+      {
+        'key': 'session_tabs',
+        'value': '[{"url":"","scrollPosition":480}]',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    final data = await repo.load();
+    expect(data!.tabs.single.showStartPage, isTrue);
+    expect(data.tabs.single.scrollPosition, 0.0);
+  });
+
   test('load treats legacy tabs without lastViewedAt as viewed now', () async {
     final db = await dbHelper.database;
     await db.insert(

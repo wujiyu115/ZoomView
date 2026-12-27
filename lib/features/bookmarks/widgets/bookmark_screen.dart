@@ -8,6 +8,7 @@ import 'package:zoomview/core/widgets/colored_icon_box.dart';
 import 'package:zoomview/core/widgets/search_bar_widget.dart';
 import 'package:zoomview/core/widgets/section_header.dart';
 import 'package:zoomview/l10n/app_localizations.dart';
+import '../bookmark_url.dart';
 import '../models/bookmark_model.dart';
 import '../models/folder_model.dart';
 import '../providers/bookmark_provider.dart';
@@ -51,7 +52,7 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
               trailing: GestureDetector(
                 onTap: () => _showCreateFolderDialog(context),
                 child: Text(
-                  l.edit,
+                  l.newFolder,
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w500,
@@ -381,6 +382,14 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
               ),
               const SizedBox(height: 16),
               ListTile(
+                leading: Icon(Icons.edit, color: colors.accent),
+                title: Text(l.editBookmark),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showEditBookmarkDialog(bookmark);
+                },
+              ),
+              ListTile(
                 leading: Icon(Icons.drive_file_move, color: colors.accent),
                 title: Text(l.moveToFolder),
                 onTap: () {
@@ -400,6 +409,61 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _showEditBookmarkDialog(Bookmark bookmark) {
+    final l = AppLocalizations.of(context)!;
+    final titleController = TextEditingController(text: bookmark.title);
+    final urlController = TextEditingController(text: bookmark.url);
+    String? urlError;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(l.editBookmark),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleController,
+                autofocus: true,
+                decoration: InputDecoration(labelText: l.bookmarkTitle),
+              ),
+              TextField(
+                controller: urlController,
+                keyboardType: TextInputType.url,
+                decoration: InputDecoration(
+                  labelText: l.bookmarkUrl,
+                  errorText: urlError,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l.cancel),
+            ),
+            FilledButton(
+              onPressed: () {
+                final title = titleController.text.trim();
+                if (title.isEmpty) return;
+                final url = normalizeBookmarkUrl(urlController.text);
+                if (url == null) {
+                  setDialogState(() => urlError = l.invalidBookmarkUrl);
+                  return;
+                }
+                ref
+                    .read(bookmarkProvider.notifier)
+                    .updateBookmark(bookmark.id!, title, url);
+                Navigator.pop(ctx);
+              },
+              child: Text(l.save),
+            ),
+          ],
         ),
       ),
     );

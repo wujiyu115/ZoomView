@@ -69,6 +69,7 @@ class _View extends PlatformInAppWebViewWidget {
 class _Controller extends Fake implements InAppWebViewController {
   final factors = <double>[];
   String? loaded;
+  WebUri? url;
   @override
   Future<void> loadUrl({
     required URLRequest urlRequest,
@@ -99,10 +100,17 @@ class _Controller extends Fake implements InAppWebViewController {
   @override
   Future<String?> getTitle() async => '';
   @override
+  Future<WebUri?> getUrl() async => url;
+  final evaluated = <String>[];
+  @override
   Future<dynamic> evaluateJavascript({
     required String source,
     ContentWorld? contentWorld,
-  }) async => null;
+  }) async {
+    evaluated.add(source);
+    return null;
+  }
+
   final scripts = <UserScript>[];
   final removedGroups = <String>[];
   @override
@@ -258,6 +266,74 @@ void main() {
       expect(web.scripts, hasLength(1));
       expect(web.scripts.single.source, contains('dark'));
       expect(web.scripts.single.source, isNot(contains('webdriver')));
+    },
+  );
+
+  testWidgets(
+    'a cancelled download navigation keeps the current page url and stops loading',
+    (tester) async {
+      await open(tester);
+      platform.page.onLoadStop!(web, url);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      final file = WebUri('https://example.com/files/thing.zip');
+      platform.page.onLoadStart!(web, file);
+      await tester.pump();
+      web.url = url; // getUrl() still reports the visible page
+      final action = await platform.page.onNavigationResponse!(
+        web,
+        NavigationResponse(
+          isForMainFrame: true,
+          canShowMIMEType: false,
+          response: URLResponse(
+            url: file,
+            expectedContentLength: 0,
+            mimeType: 'application/zip',
+            headers: {'Content-Disposition': 'attachment; filename=thing.zip'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(action, NavigationResponseAction.CANCEL);
+      expect(web.loaded, isNull);
+      expect(find.text('thing.zip'), findsOneWidget);
+      final tab = container.read(browserProvider).activeTab;
+      expect(tab.url, url.toString());
+      expect(tab.isLoading, isFalse);
+      expect(tab.showStartPage, isFalse);
+      tester.widget<ZoomSlider>(find.byType(ZoomSlider)).onChanged(1.5);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(web.factors, [1.5]);
+    },
+  );
+
+  testWidgets(
+    'theme switch re-syncs matchMedia listeners on the live page without reloading',
+    (tester) async {
+      await open(tester);
+      platform.page.onLoadStop!(web, url);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      web.evaluated.clear();
+      await container
+          .read(settingsProvider.notifier)
+          .setThemeMode(ThemeMode.dark);
+      await tester.pumpAndSettle();
+      final script = web.scripts.single.source;
+      expect(script, contains('addListener'));
+      expect(script, contains('addEventListener'));
+      expect(script, contains('removeListener'));
+      expect(script, contains('removeEventListener'));
+      expect(script, contains('__zoomviewSyncColorScheme'));
+      expect(script, contains("scheme = 'dark'"));
+      expect(script, isNot(contains('webdriver')));
+      expect(web.reloads, 0);
+      expect(web.removedGroups, ['zoomview.theme']);
+      expect(
+        web.evaluated.where((s) => s.contains('__zoomviewSyncColorScheme')),
+        isNotEmpty,
+      );
     },
   );
 

@@ -30,15 +30,17 @@ class BookmarkState {
     return BookmarkState(
       folders: folders ?? this.folders,
       bookmarks: bookmarks ?? this.bookmarks,
-      currentFolderId:
-          currentFolderId != null ? currentFolderId() : this.currentFolderId,
+      currentFolderId: currentFolderId != null
+          ? currentFolderId()
+          : this.currentFolderId,
       searchQuery: searchQuery ?? this.searchQuery,
     );
   }
 }
 
-final bookmarkProvider =
-    NotifierProvider<BookmarkNotifier, BookmarkState>(BookmarkNotifier.new);
+final bookmarkProvider = NotifierProvider<BookmarkNotifier, BookmarkState>(
+  BookmarkNotifier.new,
+);
 
 class BookmarkNotifier extends Notifier<BookmarkState> {
   @override
@@ -62,13 +64,28 @@ class BookmarkNotifier extends Notifier<BookmarkState> {
     await load(folderId: state.currentFolderId);
   }
 
+  Future<void> updateBookmark(int id, String title, String url) async {
+    await _repo.updateBookmark(id, title, url);
+    await _reload();
+  }
+
   Future<void> deleteBookmark(int id) async {
     await _repo.deleteBookmark(id);
-    await load(folderId: state.currentFolderId);
+    await _reload();
   }
 
   Future<void> moveBookmark(int bookmarkId, int? folderId) async {
     await _repo.moveBookmark(bookmarkId, folderId);
+    await _reload();
+  }
+
+  /// Keeps an active search filter after a mutation instead of clearing it.
+  Future<void> _reload() async {
+    if (state.searchQuery.isNotEmpty) {
+      final results = await _repo.searchBookmarks(state.searchQuery);
+      state = state.copyWith(bookmarks: results);
+      return;
+    }
     await load(folderId: state.currentFolderId);
   }
 

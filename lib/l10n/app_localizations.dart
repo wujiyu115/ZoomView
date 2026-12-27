@@ -697,6 +697,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show the zoom control at the bottom of the browser'**
   String get showZoomBarSubtitle;
+
+  /// No description provided for @editBookmark.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Bookmark'**
+  String get editBookmark;
+
+  /// No description provided for @bookmarkTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Title'**
+  String get bookmarkTitle;
+
+  /// No description provided for @bookmarkUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'URL'**
+  String get bookmarkUrl;
+
+  /// No description provided for @invalidBookmarkUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTP or HTTPS address'**
+  String get invalidBookmarkUrl;
+
+  /// No description provided for @retryDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry Download'**
+  String get retryDownload;
+
+  /// No description provided for @downloadRetryFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t start the download'**
+  String get downloadRetryFailed;
 }
 
 class _AppLocalizationsDelegate

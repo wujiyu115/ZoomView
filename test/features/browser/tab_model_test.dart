@@ -118,4 +118,33 @@ void main() {
     expect(restored.scrollPosition, original.scrollPosition);
     expect(restored.lastViewedAt, original.lastViewedAt);
   });
+
+  test('start page tabs persist no scroll position', () {
+    final startTab = TabModel(
+      url: '',
+      scrollPosition: 480,
+      showStartPage: true,
+    );
+    expect(startTab.toJson()['scrollPosition'], 0.0);
+    final urlOnly = TabModel(url: '', scrollPosition: 480);
+    expect(urlOnly.toJson()['scrollPosition'], 0.0);
+    final flagged = TabModel(
+      url: 'https://a.com',
+      scrollPosition: 480,
+      showStartPage: true,
+    );
+    expect(flagged.toJson()['scrollPosition'], 0.0);
+  });
+
+  test('fromJson clears legacy start page scroll position', () {
+    for (final url in ['', 'about:blank']) {
+      final tab = TabModel.fromJson({
+        'url': url,
+        'title': 'Old page',
+        'scrollPosition': 480,
+      });
+      expect(tab.showStartPage, isTrue);
+      expect(tab.scrollPosition, 0.0);
+    }
+  });
 }

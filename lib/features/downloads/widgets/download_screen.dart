@@ -45,10 +45,16 @@ class _DownloadScreenState extends ConsumerState<DownloadScreen> {
                         GroupedCard(
                           children: downloads.map((dl) {
                             return _DownloadRow(
+                              key: ValueKey(dl.id),
                               download: dl,
                               onDelete: () => ref.read(downloadProvider.notifier).deleteRecord(dl.id!),
                               onShare: dl.status == DownloadStatus.completed
                                   ? () => _shareFile(dl)
+                                  : null,
+                              onRetry: dl.status == DownloadStatus.failed
+                                  ? () => ref
+                                      .read(downloadProvider.notifier)
+                                      .startDownload(dl.url, dl.fileName)
                                   : null,
                             );
                           }).toList(),
@@ -118,21 +124,50 @@ class _DownloadScreenState extends ConsumerState<DownloadScreen> {
   }
 }
 
-class _DownloadRow extends StatelessWidget {
+class _DownloadRow extends StatefulWidget {
   final DownloadModel download;
   final VoidCallback onDelete;
   final VoidCallback? onShare;
+  final Future<void> Function()? onRetry;
 
   const _DownloadRow({
+    super.key,
     required this.download,
     required this.onDelete,
     this.onShare,
+    this.onRetry,
   });
+
+  @override
+  State<_DownloadRow> createState() => _DownloadRowState();
+}
+
+class _DownloadRowState extends State<_DownloadRow> {
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await widget.onRetry!();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context)!.downloadRetryFailed),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final l = AppLocalizations.of(context)!;
+    final download = widget.download;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -171,21 +206,27 @@ class _DownloadRow extends StatelessWidget {
               ],
             ),
           ),
-          if (download.status == DownloadStatus.completed && onShare != null)
+          if (widget.onRetry != null)
+            IconButton(
+              tooltip: l.retryDownload,
+              icon: Icon(Icons.refresh, size: 18, color: colors.accent),
+              onPressed: _retrying ? null : _retry,
+            ),
+          if (download.status == DownloadStatus.completed && widget.onShare != null)
             IconButton(
               icon: Icon(Icons.share_outlined, size: 18, color: colors.accent),
-              onPressed: onShare,
+              onPressed: widget.onShare,
             ),
           IconButton(
             icon: Icon(Icons.delete_outline, size: 18, color: colors.muted),
-            onPressed: onDelete,
+            onPressed: widget.onDelete,
           ),
         ],
       ),
     );
   }
 
-  IconData get _statusIcon => switch (download.status) {
+  IconData get _statusIcon => switch (widget.download.status) {
         DownloadStatus.pending => Icons.hourglass_empty,
         DownloadStatus.downloading => Icons.downloading,
         DownloadStatus.paused => Icons.pause_circle_outline,
@@ -193,17 +234,17 @@ class _DownloadRow extends StatelessWidget {
         DownloadStatus.failed => Icons.error_outline,
       };
 
-  Color get _statusColor => switch (download.status) {
+  Color get _statusColor => switch (widget.download.status) {
         DownloadStatus.completed => const Color(0xFF17A34A),
         DownloadStatus.failed => const Color(0xFFCF222E),
         DownloadStatus.downloading => const Color(0xFF0969DA),
         _ => const Color(0xFF8B949E),
       };
 
-  String _statusText(AppLocalizations l) => switch (download.status) {
+  String _statusText(AppLocalizations l) => switch (widget.download.status) {
         DownloadStatus.pending => l.pending,
         DownloadStatus.downloading =>
-          '${(download.progressPercent * 100).round()}%',
+          '${(widget.download.progressPercent * 100).round()}%',
         DownloadStatus.paused => l.paused,
         DownloadStatus.completed => l.completed,
         DownloadStatus.failed => l.failed,

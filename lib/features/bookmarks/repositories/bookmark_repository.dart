@@ -71,6 +71,18 @@ class BookmarkRepository {
     return rows.map((r) => Bookmark.fromMap(r)).toList();
   }
 
+  /// Updates only title and url, leaving folder, sort order and creation time
+  /// untouched.
+  Future<void> updateBookmark(int id, String title, String url) async {
+    final db = await _dbHelper.database;
+    await db.update(
+      'bookmarks',
+      {'title': title, 'url': url},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<void> deleteBookmark(int id) async {
     final db = await _dbHelper.database;
     await db.delete('bookmarks', where: 'id = ?', whereArgs: [id]);
