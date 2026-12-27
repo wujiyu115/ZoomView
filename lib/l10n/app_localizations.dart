@@ -212,11 +212,35 @@ abstract class AppLocalizations {
   /// **'Appearance'**
   String get appearance;
 
+  /// No description provided for @systemTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow System'**
+  String get systemTheme;
+
+  /// No description provided for @lightMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Light Mode'**
+  String get lightMode;
+
   /// No description provided for @darkMode.
   ///
   /// In en, this message translates to:
   /// **'Dark Mode'**
   String get darkMode;
+
+  /// No description provided for @reorderBookmark.
+  ///
+  /// In en, this message translates to:
+  /// **'Reorder bookmark'**
+  String get reorderBookmark;
+
+  /// No description provided for @bookmarkOrderSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t save the bookmark order'**
+  String get bookmarkOrderSaveFailed;
 
   /// No description provided for @about.
   ///
@@ -260,11 +284,41 @@ abstract class AppLocalizations {
   /// **'Delete'**
   String get delete;
 
-  /// No description provided for @urlHint.
+  /// No description provided for @startPage.
   ///
   /// In en, this message translates to:
-  /// **'https://...'**
-  String get urlHint;
+  /// **'Start Page'**
+  String get startPage;
+
+  /// No description provided for @homeUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank to use the start page'**
+  String get homeUrlHint;
+
+  /// No description provided for @invalidHomeUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTP or HTTPS address'**
+  String get invalidHomeUrl;
+
+  /// No description provided for @previousMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match'**
+  String get previousMatch;
+
+  /// No description provided for @nextMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match'**
+  String get nextMatch;
+
+  /// No description provided for @siteZoomSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t save the zoom for this site'**
+  String get siteZoomSaveFailed;
 
   /// No description provided for @bookmarks.
   ///
@@ -458,6 +512,24 @@ abstract class AppLocalizations {
   /// **'Tabs ({count})'**
   String tabsCount(int count);
 
+  /// No description provided for @inactiveTabs.
+  ///
+  /// In en, this message translates to:
+  /// **'Inactive tabs ({count})'**
+  String inactiveTabs(int count);
+
+  /// No description provided for @inactiveTabsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tabs you haven’t viewed in 14 days'**
+  String get inactiveTabsHint;
+
+  /// No description provided for @rememberSiteZoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember zoom for this site'**
+  String get rememberSiteZoom;
+
   /// No description provided for @newTab.
   ///
   /// In en, this message translates to:
@@ -469,6 +541,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Back'**
   String get back;
+
+  /// No description provided for @forward.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get forward;
+
+  /// No description provided for @refresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get refresh;
+
+  /// No description provided for @zoomIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom in'**
+  String get zoomIn;
+
+  /// No description provided for @zoomOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom out'**
+  String get zoomOut;
+
+  /// No description provided for @resetZoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to default zoom'**
+  String get resetZoom;
+
+  /// No description provided for @showRecentVisits.
+  ///
+  /// In en, this message translates to:
+  /// **'Show recent visits on the start page'**
+  String get showRecentVisits;
 
   /// No description provided for @downloadConfirmTitle.
   ///

@@ -53,6 +53,7 @@ class BookmarkNotifier extends Notifier<BookmarkState> {
       folders: folders,
       bookmarks: bookmarks,
       currentFolderId: () => folderId,
+      searchQuery: '',
     );
   }
 
@@ -79,6 +80,31 @@ class BookmarkNotifier extends Notifier<BookmarkState> {
   Future<void> deleteFolder(int id) async {
     await _repo.deleteFolder(id);
     await load(folderId: state.currentFolderId);
+  }
+
+  /// Applies the drag result and persists it. Returns false when the order
+  /// could not be saved, in which case the previous order is restored.
+  Future<bool> reorderBookmarks(int oldIndex, int newIndex) async {
+    // The root view lists bookmarks from every folder and search lists
+    // results across folders, so renumbering there would scramble each
+    // folder's own saved order.
+    if (state.currentFolderId == null || state.searchQuery.isNotEmpty) {
+      return false;
+    }
+    if (newIndex > oldIndex) newIndex -= 1;
+    final reordered = [...state.bookmarks];
+    reordered.insert(newIndex, reordered.removeAt(oldIndex));
+    final previous = state.bookmarks;
+    state = state.copyWith(bookmarks: reordered);
+    try {
+      await _repo.reorderBookmarks([
+        for (final bookmark in reordered) bookmark.id!,
+      ]);
+      return true;
+    } catch (_) {
+      state = state.copyWith(bookmarks: previous);
+      return false;
+    }
   }
 
   Future<void> search(String query) async {

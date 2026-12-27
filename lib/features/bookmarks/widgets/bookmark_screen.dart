@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:zoomview/core/app_colors.dart';
 import 'package:zoomview/core/extensions.dart';
 import 'package:zoomview/core/widgets/ios_nav_header.dart';
 import 'package:zoomview/core/widgets/grouped_card.dart';
@@ -45,7 +46,8 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
           children: [
             IosNavHeader(
               title: l.bookmarks,
-              showBack: state.currentFolderId != null || Navigator.canPop(context),
+              showBack:
+                  state.currentFolderId != null || Navigator.canPop(context),
               trailing: GestureDetector(
                 onTap: () => _showCreateFolderDialog(context),
                 child: Text(
@@ -70,9 +72,7 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Expanded(
-              child: _buildContent(state, colors, l),
-            ),
+            Expanded(child: _buildContent(state, colors, l)),
           ],
         ),
       ),
@@ -98,10 +98,15 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
             children: folders.map((folder) {
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => ref.read(bookmarkProvider.notifier).load(folderId: folder.id),
+                onTap: () => ref
+                    .read(bookmarkProvider.notifier)
+                    .load(folderId: folder.id),
                 onLongPress: () => _showFolderMenu(context, folder),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
                   child: Row(
                     children: [
                       ColoredIconBox(
@@ -131,72 +136,150 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
         ],
         if (bookmarks.isNotEmpty) ...[
           if (folders.isNotEmpty) const SizedBox(height: 8),
-          GroupedCard(
-            children: bookmarks.map((bookmark) {
-              final domain = Uri.tryParse(bookmark.url)?.host ?? bookmark.url;
-              final letter = bookmark.title.isNotEmpty
-                  ? bookmark.title[0].toUpperCase()
-                  : '?';
-
-              return Dismissible(
-                key: ValueKey(bookmark.id),
-                direction: DismissDirection.endToStart,
-                background: Container(
-                  alignment: Alignment.centerRight,
-                  padding: const EdgeInsets.only(right: 16),
-                  color: colors.danger,
-                  child: const Icon(Icons.delete, color: Colors.white),
-                ),
-                onDismissed: (_) => ref.read(bookmarkProvider.notifier).deleteBookmark(bookmark.id!),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => Navigator.pop(context, bookmark.url),
-                  onLongPress: () => _showBookmarkMenu(context, bookmark),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    child: Row(
-                      children: [
-                        ColoredIconBox(
-                          color: colors.urlBg,
-                          letter: letter,
-                          size: 36,
-                          borderRadius: 10,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                bookmark.title,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                  color: colors.fg,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                domain,
-                                style: TextStyle(fontSize: 12, color: colors.muted),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
+          _buildBookmarkList(
+            bookmarks: bookmarks,
+            canReorder:
+                state.currentFolderId != null && state.searchQuery.isEmpty,
+            colors: colors,
+            l: l,
           ),
         ],
         const SizedBox(height: 20),
       ],
     );
+  }
+
+  Widget _buildBookmarkList({
+    required List<Bookmark> bookmarks,
+    required bool canReorder,
+    required AppColors colors,
+    required AppLocalizations l,
+  }) {
+    return GroupedCard(
+      children: [
+        ReorderableListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          buildDefaultDragHandles: false,
+          itemCount: bookmarks.length,
+          onReorder: _handleReorder,
+          proxyDecorator: (child, index, animation) => Material(
+            color: colors.surface,
+            elevation: 4,
+            borderRadius: BorderRadius.circular(14),
+            child: child,
+          ),
+          itemBuilder: (context, index) {
+            final bookmark = bookmarks[index];
+            final domain = Uri.tryParse(bookmark.url)?.host ?? bookmark.url;
+            final letter = bookmark.title.isNotEmpty
+                ? bookmark.title[0].toUpperCase()
+                : '?';
+
+            return Dismissible(
+              key: ValueKey(bookmark.id),
+              direction: DismissDirection.endToStart,
+              background: Container(
+                alignment: Alignment.centerRight,
+                padding: const EdgeInsets.only(right: 16),
+                color: colors.danger,
+                child: const Icon(Icons.delete, color: Colors.white),
+              ),
+              onDismissed: (_) => ref
+                  .read(bookmarkProvider.notifier)
+                  .deleteBookmark(bookmark.id!),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => Navigator.pop(context, bookmark.url),
+                    onLongPress: () => _showBookmarkMenu(context, bookmark),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          ColoredIconBox(
+                            color: colors.urlBg,
+                            letter: letter,
+                            size: 36,
+                            borderRadius: 10,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  bookmark.title,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                    color: colors.fg,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  domain,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.muted,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (canReorder)
+                            ReorderableDragStartListener(
+                              index: index,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 12),
+                                child: Semantics(
+                                  label: l.reorderBookmark,
+                                  child: Icon(
+                                    Icons.drag_handle,
+                                    size: 20,
+                                    color: colors.muted,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (index < bookmarks.length - 1)
+                    Divider(
+                      height: 0.5,
+                      thickness: 0.5,
+                      color: colors.border,
+                      indent: 16,
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _handleReorder(int oldIndex, int newIndex) async {
+    final l = AppLocalizations.of(context)!;
+    final saved = await ref
+        .read(bookmarkProvider.notifier)
+        .reorderBookmarks(oldIndex, newIndex);
+    if (!saved && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l.bookmarkOrderSaveFailed)));
+    }
   }
 
   void _showCreateFolderDialog(BuildContext context) {
@@ -247,7 +330,8 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 36, height: 5,
+                width: 36,
+                height: 5,
                 decoration: BoxDecoration(
                   color: colors.border,
                   borderRadius: BorderRadius.circular(3),
@@ -256,7 +340,10 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
               const SizedBox(height: 16),
               ListTile(
                 leading: Icon(Icons.delete, color: colors.danger),
-                title: Text(l.deleteFolder, style: TextStyle(color: colors.danger)),
+                title: Text(
+                  l.deleteFolder,
+                  style: TextStyle(color: colors.danger),
+                ),
                 onTap: () {
                   Navigator.pop(ctx);
                   ref.read(bookmarkProvider.notifier).deleteFolder(folder.id!);
@@ -285,7 +372,8 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 36, height: 5,
+                width: 36,
+                height: 5,
                 decoration: BoxDecoration(
                   color: colors.border,
                   borderRadius: BorderRadius.circular(3),
@@ -305,7 +393,9 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
                 title: Text(l.delete, style: TextStyle(color: colors.danger)),
                 onTap: () {
                   Navigator.pop(ctx);
-                  ref.read(bookmarkProvider.notifier).deleteBookmark(bookmark.id!);
+                  ref
+                      .read(bookmarkProvider.notifier)
+                      .deleteBookmark(bookmark.id!);
                 },
               ),
             ],
@@ -323,7 +413,7 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
       builder: (ctx) => AlertDialog(
         title: Text(l.moveToFolder),
         content: FutureBuilder(
-          future: repo.getFolders(),
+          future: repo.getAllFolders(),
           builder: (context, snapshot) {
             if (!snapshot.hasData) {
               return const CircularProgressIndicator();
@@ -332,6 +422,23 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
             if (folders.isEmpty) {
               return Text(l.noFoldersAvailable);
             }
+            final byId = {
+              for (final folder in folders)
+                if (folder.id != null) folder.id!: folder,
+            };
+            String pathOf(BookmarkFolder folder) {
+              final names = [folder.name];
+              final seen = {folder.id};
+              var parentId = folder.parentId;
+              while (parentId != null && seen.add(parentId)) {
+                final parent = byId[parentId];
+                if (parent == null) break;
+                names.insert(0, parent.name);
+                parentId = parent.parentId;
+              }
+              return names.join(' / ');
+            }
+
             return SizedBox(
               width: double.maxFinite,
               child: ListView(
@@ -341,18 +448,24 @@ class _BookmarkScreenState extends ConsumerState<BookmarkScreen> {
                     leading: const Icon(Icons.folder_open),
                     title: Text(l.rootNoFolder),
                     onTap: () {
-                      ref.read(bookmarkProvider.notifier).moveBookmark(bookmark.id!, null);
+                      ref
+                          .read(bookmarkProvider.notifier)
+                          .moveBookmark(bookmark.id!, null);
                       Navigator.pop(ctx);
                     },
                   ),
-                  ...folders.map((folder) => ListTile(
-                        leading: const Icon(Icons.folder, color: Colors.amber),
-                        title: Text(folder.name),
-                        onTap: () {
-                          ref.read(bookmarkProvider.notifier).moveBookmark(bookmark.id!, folder.id);
-                          Navigator.pop(ctx);
-                        },
-                      )),
+                  ...folders.map(
+                    (folder) => ListTile(
+                      leading: const Icon(Icons.folder, color: Colors.amber),
+                      title: Text(pathOf(folder)),
+                      onTap: () {
+                        ref
+                            .read(bookmarkProvider.notifier)
+                            .moveBookmark(bookmark.id!, folder.id);
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ),
                 ],
               ),
             );

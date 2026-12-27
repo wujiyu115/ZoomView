@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:zoomview/core/constants.dart';
 import 'package:zoomview/core/extensions.dart';
+import 'package:zoomview/l10n/app_localizations.dart';
 
 class ZoomSlider extends StatelessWidget {
   final double zoomLevel;
   final double minZoom;
   final double maxZoom;
+  final double defaultZoom;
   final ValueChanged<double> onChanged;
 
   const ZoomSlider({
@@ -13,78 +15,76 @@ class ZoomSlider extends StatelessWidget {
     required this.zoomLevel,
     required this.minZoom,
     required this.maxZoom,
+    this.defaultZoom = AppConstants.defaultZoom,
     required this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final l = AppLocalizations.of(context)!;
     final bottomPadding = MediaQuery.of(context).padding.bottom;
+    final zoom = zoomLevel.clamp(minZoom, maxZoom);
+    final percent = '${(zoom * 100).round()}%';
+    void step(double delta) => onChanged(
+      double.parse((zoom + delta).clamp(minZoom, maxZoom).toStringAsFixed(1)),
+    );
 
     return Container(
       decoration: BoxDecoration(
         color: colors.zoomBg,
         border: Border(top: BorderSide(color: colors.border, width: 0.5)),
       ),
-      padding: EdgeInsets.only(left: 20, right: 20, top: 10, bottom: 6 + bottomPadding),
+      padding: EdgeInsets.only(
+        left: 4,
+        right: 8,
+        top: 2,
+        bottom: 2 + bottomPadding,
+      ),
       child: Row(
         children: [
-          SizedBox(
-            width: 36,
-            height: 36,
-            child: IconButton(
-              icon: Icon(Icons.zoom_out, size: 20, color: colors.fg2),
-              onPressed: () {
-                final newZoom =
-                    (zoomLevel - AppConstants.zoomStep).clamp(minZoom, maxZoom);
-                onChanged(double.parse(newZoom.toStringAsFixed(1)));
-              },
-              padding: EdgeInsets.zero,
-              style: IconButton.styleFrom(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-            ),
+          IconButton(
+            tooltip: l.zoomOut,
+            icon: Icon(Icons.zoom_out, size: 20, color: colors.fg2),
+            onPressed: () => step(-AppConstants.zoomStep),
           ),
-          const SizedBox(width: 10),
           Expanded(
             child: Slider(
-              value: zoomLevel.clamp(minZoom, maxZoom),
+              value: zoom,
               min: minZoom,
               max: maxZoom,
               divisions: ((maxZoom - minZoom) / AppConstants.zoomStep).round(),
-              onChanged: (v) =>
-                  onChanged(double.parse(v.toStringAsFixed(1))),
+              label: percent,
+              semanticFormatterCallback: (v) => '${(v * 100).round()}%',
+              onChanged: (v) => onChanged(double.parse(v.toStringAsFixed(1))),
             ),
           ),
-          const SizedBox(width: 10),
-          SizedBox(
-            width: 36,
-            height: 36,
-            child: IconButton(
-              icon: Icon(Icons.zoom_in, size: 20, color: colors.fg2),
-              onPressed: () {
-                final newZoom =
-                    (zoomLevel + AppConstants.zoomStep).clamp(minZoom, maxZoom);
-                onChanged(double.parse(newZoom.toStringAsFixed(1)));
-              },
-              padding: EdgeInsets.zero,
-              style: IconButton.styleFrom(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-            ),
+          IconButton(
+            tooltip: l.zoomIn,
+            icon: Icon(Icons.zoom_in, size: 20, color: colors.fg2),
+            onPressed: () => step(AppConstants.zoomStep),
           ),
-          const SizedBox(width: 10),
-          SizedBox(
-            width: 48,
-            child: Text(
-              '${(zoomLevel.clamp(minZoom, maxZoom) * 100).round()}%',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: colors.fg,
-                fontFeatures: const [FontFeature.tabularFigures()],
+          Tooltip(
+            message: l.resetZoom,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                foregroundColor: colors.fg,
               ),
-              textAlign: TextAlign.center,
+              onPressed: () => onChanged(
+                double.parse(
+                  defaultZoom.clamp(minZoom, maxZoom).toStringAsFixed(1),
+                ),
+              ),
+              child: Text(
+                percent,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
             ),
           ),
         ],

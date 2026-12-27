@@ -10,7 +10,10 @@ class TabModel {
   final double scrollPosition;
   final bool isActive;
   final bool showStartPage;
+  final bool isLoading;
+  final double progress;
   final DateTime createdAt;
+  final DateTime lastViewedAt;
 
   TabModel({
     String? id,
@@ -21,9 +24,13 @@ class TabModel {
     this.scrollPosition = 0,
     this.isActive = false,
     this.showStartPage = false,
+    this.isLoading = false,
+    this.progress = 0,
     DateTime? createdAt,
+    DateTime? lastViewedAt,
   })  : id = id ?? const Uuid().v4(),
-        createdAt = createdAt ?? DateTime.now();
+        createdAt = createdAt ?? DateTime.now(),
+        lastViewedAt = lastViewedAt ?? DateTime.now();
 
   TabModel copyWith({
     String? url,
@@ -33,6 +40,9 @@ class TabModel {
     double? scrollPosition,
     bool? isActive,
     bool? showStartPage,
+    bool? isLoading,
+    double? progress,
+    DateTime? lastViewedAt,
   }) {
     return TabModel(
       id: id,
@@ -43,7 +53,10 @@ class TabModel {
       scrollPosition: scrollPosition ?? this.scrollPosition,
       isActive: isActive ?? this.isActive,
       showStartPage: showStartPage ?? this.showStartPage,
+      isLoading: isLoading ?? this.isLoading,
+      progress: progress ?? this.progress,
       createdAt: createdAt,
+      lastViewedAt: lastViewedAt ?? this.lastViewedAt,
     );
   }
 
@@ -52,15 +65,24 @@ class TabModel {
         'title': title,
         'zoomLevel': zoomLevel,
         'scrollPosition': scrollPosition,
+        'lastViewedAt': lastViewedAt.toIso8601String(),
       };
 
   factory TabModel.fromJson(Map<String, dynamic> json) {
-    final url = json['url'] as String? ?? '';
+    final storedUrl = json['url'];
+    final url =
+        storedUrl is String && storedUrl != 'about:blank' ? storedUrl : '';
+    final storedTitle = json['title'];
+    final storedZoom = json['zoomLevel'];
+    final storedScroll = json['scrollPosition'];
+    final storedViewed = json['lastViewedAt'];
     return TabModel(
       url: url,
-      title: json['title'] as String? ?? '',
-      zoomLevel: (json['zoomLevel'] as num?)?.toDouble() ?? 1.0,
-      scrollPosition: (json['scrollPosition'] as num?)?.toDouble() ?? 0,
+      title: url.isEmpty || storedTitle is! String ? '' : storedTitle,
+      zoomLevel: storedZoom is num ? storedZoom.toDouble() : 1.0,
+      scrollPosition: storedScroll is num ? storedScroll.toDouble() : 0,
+      lastViewedAt:
+          storedViewed is String ? DateTime.tryParse(storedViewed) : null,
       showStartPage: url.isEmpty,
     );
   }

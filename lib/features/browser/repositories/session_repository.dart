@@ -21,10 +21,13 @@ class SessionRepository {
   Future<void> save(List<TabModel> tabs, int activeIndex) async {
     final db = await _dbHelper.database;
     final jsonStr = jsonEncode(tabs.map((t) => t.toJson()).toList());
-    await db.insert('settings', {'key': _tabsKey, 'value': jsonStr},
-        conflictAlgorithm: ConflictAlgorithm.replace);
-    await db.insert('settings', {'key': _activeKey, 'value': activeIndex.toString()},
-        conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.transaction((txn) async {
+      await txn.insert('settings', {'key': _tabsKey, 'value': jsonStr},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.insert(
+          'settings', {'key': _activeKey, 'value': activeIndex.toString()},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    });
   }
 
   Future<SessionData?> load() async {
@@ -37,11 +40,14 @@ class SessionRepository {
     if (jsonStr == null) return null;
     try {
       final list = jsonDecode(jsonStr) as List;
-      if (list.isEmpty) return null;
-      final tabs = list
-          .map((e) => TabModel.fromJson(e as Map<String, dynamic>))
-          .toList();
-      final activeIndex = int.tryParse(map[_activeKey] ?? '0') ?? 0;
+      // Malformed entries are skipped so one bad tab cannot drop the session.
+      final tabs = [
+        for (final entry in list)
+          if (entry is Map) TabModel.fromJson(Map<String, dynamic>.from(entry)),
+      ];
+      if (tabs.isEmpty) return null;
+      final activeIndex =
+          (int.tryParse(map[_activeKey] ?? '0') ?? 0).clamp(0, tabs.length - 1);
       return SessionData(tabs, activeIndex);
     } catch (e) {
       AppLogger.instance.d('Session', 'Failed to parse session: $e');

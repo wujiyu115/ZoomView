@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:zoomview/core/extensions.dart';
 import 'package:zoomview/core/widgets/colored_icon_box.dart';
+import 'package:zoomview/core/widgets/ios_toggle.dart';
 import 'package:zoomview/features/browser/models/tab_model.dart';
 import 'package:zoomview/features/browser/providers/browser_provider.dart';
 import 'package:zoomview/features/browser/repositories/session_repository.dart';
@@ -34,13 +35,22 @@ class BrowserScreen extends ConsumerStatefulWidget {
 
 class _BrowserScreenState extends ConsumerState<BrowserScreen>
     with WidgetsBindingObserver {
-  final Map<String, InAppWebViewController> _controllers = {};
+  final Map<String, TabControllers> _controllers = {};
   bool _isFullscreen = false;
   Offset? _fabOffset;
 
   InAppWebViewController? get _activeController {
     final state = ref.read(browserProvider);
-    return _controllers[state.activeTab.id];
+    return _controllers[state.activeTab.id]?.web;
+  }
+
+  void _openUrl(String url) {
+    if (!mounted) return;
+    final index = ref.read(browserProvider).activeTabIndex;
+    final controller = _activeController;
+    if (controller == null) return;
+    ref.read(browserProvider.notifier).hideStartPage(index);
+    controller.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
 
   @override
@@ -52,7 +62,7 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
       if (!mounted) return;
       if (!ref.read(settingsProvider).sessionRestore) return;
       final data = await ref.read(sessionRepositoryProvider).load();
-      if (data != null) {
+      if (mounted && data != null) {
         ref
             .read(browserProvider.notifier)
             .restoreTabs(data.tabs, data.activeIndex);
@@ -79,16 +89,14 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
     final state = ref.read(browserProvider);
     final tabs = <TabModel>[];
     for (final tab in state.tabs) {
-      final controller = _controllers[tab.id];
+      final controller = _controllers[tab.id]?.web;
       var scroll = tab.scrollPosition;
       if (controller != null) {
         scroll = (await controller.getScrollY())?.toDouble() ?? scroll;
       }
       tabs.add(tab.copyWith(scrollPosition: scroll));
     }
-    await ref
-        .read(sessionRepositoryProvider)
-        .save(tabs, state.activeTabIndex);
+    await ref.read(sessionRepositoryProvider).save(tabs, state.activeTabIndex);
   }
 
   @override
@@ -96,6 +104,10 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
     final browserState = ref.watch(browserProvider);
     final settings = ref.watch(settingsProvider);
 
+    if (_controllers.isNotEmpty) {
+      final openIds = browserState.tabs.map((tab) => tab.id).toSet();
+      _controllers.removeWhere((id, _) => !openIds.contains(id));
+    }
     final webViewStack = IndexedStack(
       index: browserState.activeTabIndex,
       children: List.generate(browserState.tabs.length, (i) {
@@ -111,7 +123,8 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
             ref.read(historyProvider.notifier).addEntry(title, url);
           },
           onDownloadRequested: (request) {
-            final fileName = request.suggestedFilename ??
+            final fileName =
+                request.suggestedFilename ??
                 request.url.toString().split('/').last.split('?').first;
             _showDownloadConfirmDialog(
               request.url.toString(),
@@ -131,26 +144,28 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
           if (!_isFullscreen) ...[
             BrowserToolbar(
               isDownloading: ref.watch(isDownloadingProvider),
+              tabCount: browserState.tabs.length,
               onHome: () {
+                if (siteZoomHost(settings.homeUrl) != null) {
+                  _openUrl(settings.homeUrl);
+                  return;
+                }
                 final state = ref.read(browserProvider);
-                ref.read(browserProvider.notifier).showStartPageAt(state.activeTabIndex);
+                ref
+                    .read(browserProvider.notifier)
+                    .showStartPageAt(state.activeTabIndex);
               },
               onBookmarks: () async {
                 final url = await Navigator.push<String>(
                   context,
                   CupertinoPageRoute(builder: (_) => const BookmarkScreen()),
                 );
-                if (url != null) {
-                  ref.read(browserProvider.notifier).hideStartPage(
-                      ref.read(browserProvider).activeTabIndex);
-                  _activeController?.loadUrl(
-                      urlRequest: URLRequest(url: WebUri(url)));
-                }
+                if (url != null) _openUrl(url);
               },
               onRefresh: () => _activeController?.reload(),
               onBack: () => _activeController?.goBack(),
               onForward: () => _activeController?.goForward(),
-              onMore: () => _showMoreMenu(context),
+              onMore: (actions) => _showMoreMenu(context, actions),
               onSettings: () => Navigator.push(
                 context,
                 CupertinoPageRoute(builder: (_) => const SettingsScreen()),
@@ -168,53 +183,61 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
               url: browserState.activeTab.url,
               progress: browserState.progress,
               isLoading: browserState.isLoading,
-              onSubmitted: (url) {
-                ref.read(browserProvider.notifier).hideStartPage(
-                    browserState.activeTabIndex);
-                _activeController?.loadUrl(
-                  urlRequest: URLRequest(url: WebUri(url)),
-                );
-              },
+              onSubmitted: _openUrl,
             ),
           ],
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
                 _fabOffset ??= Offset(20, constraints.maxHeight - 60);
+                final maxX = (constraints.maxWidth - 44).clamp(
+                  0.0,
+                  double.infinity,
+                );
+                final maxY = (constraints.maxHeight - 44).clamp(
+                  0.0,
+                  double.infinity,
+                );
+                final fabOffset = Offset(
+                  _fabOffset!.dx.clamp(0.0, maxX),
+                  _fabOffset!.dy.clamp(0.0, maxY),
+                );
                 final showStart = browserState.activeTab.showStartPage;
                 return Stack(
                   children: [
                     webViewStack,
                     if (showStart)
                       Positioned.fill(
-                        child: StartPage(
-                          onUrlSelected: (url) {
-                            ref.read(browserProvider.notifier).hideStartPage(browserState.activeTabIndex);
-                            _activeController?.loadUrl(
-                              urlRequest: URLRequest(url: WebUri(url)),
-                            );
-                          },
-                        ),
+                        child: StartPage(onUrlSelected: _openUrl),
                       ),
                     Positioned(
-                      left: _fabOffset!.dx,
-                      top: _fabOffset!.dy,
+                      left: fabOffset.dx,
+                      top: fabOffset.dy,
                       child: GestureDetector(
                         onPanUpdate: (details) {
                           setState(() {
                             _fabOffset = Offset(
-                              (_fabOffset!.dx + details.delta.dx).clamp(0, constraints.maxWidth - 40),
-                              (_fabOffset!.dy + details.delta.dy).clamp(0, constraints.maxHeight - 40),
+                              (fabOffset.dx + details.delta.dx).clamp(
+                                0.0,
+                                maxX,
+                              ),
+                              (fabOffset.dy + details.delta.dy).clamp(
+                                0.0,
+                                maxY,
+                              ),
                             );
                           });
                         },
                         child: Container(
-                          width: 40,
-                          height: 40,
+                          width: 44,
+                          height: 44,
                           decoration: BoxDecoration(
                             color: context.appColors.surface,
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: context.appColors.border, width: 0.5),
+                            border: Border.all(
+                              color: context.appColors.border,
+                              width: 0.5,
+                            ),
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.black.withValues(alpha: 0.06),
@@ -225,9 +248,12 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
                           ),
                           child: IconButton(
                             padding: EdgeInsets.zero,
-                            onPressed: () => setState(() => _isFullscreen = !_isFullscreen),
+                            onPressed: () =>
+                                setState(() => _isFullscreen = !_isFullscreen),
                             icon: Icon(
-                              _isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                              _isFullscreen
+                                  ? Icons.fullscreen_exit
+                                  : Icons.fullscreen,
                               size: 18,
                               color: context.appColors.fg2,
                             ),
@@ -240,21 +266,20 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
               },
             ),
           ),
-          if (!_isFullscreen && settings.showZoomBar)
+          if (!_isFullscreen &&
+              settings.showZoomBar &&
+              MediaQuery.viewInsetsOf(context).bottom == 0)
             ZoomSlider(
               zoomLevel: browserState.activeTab.zoomLevel,
               minZoom: settings.minZoom,
               maxZoom: settings.maxZoom,
+              defaultZoom: settings.defaultZoom,
               onChanged: (zoom) {
-                final oldZoom = browserState.activeTab.zoomLevel;
-                ref.read(browserProvider.notifier).updateZoom(
-                      browserState.activeTabIndex, zoom);
-                if (oldZoom > 0) {
-                  _activeController?.zoomBy(
-                    zoomFactor: zoom / oldZoom,
-                    animated: false,
-                  );
-                }
+                final state = ref.read(browserProvider);
+                ref
+                    .read(browserProvider.notifier)
+                    .updateZoom(state.activeTabIndex, zoom);
+                _controllers[state.activeTab.id]?.zoomTo(zoom);
               },
             ),
         ],
@@ -263,7 +288,9 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
   }
 
   void _showDownloadConfirmDialog(String url, String fileName) {
-    debugPrint('[Download] _showDownloadConfirmDialog: url=$url fileName=$fileName');
+    debugPrint(
+      '[Download] _showDownloadConfirmDialog: url=$url fileName=$fileName',
+    );
     final l = AppLocalizations.of(context)!;
     showDialog(
       context: context,
@@ -279,9 +306,9 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
             onPressed: () {
               Navigator.pop(ctx);
               ref.read(downloadProvider.notifier).startDownload(url, fileName);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(l.downloading)),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text(l.downloading)));
             },
             child: Text(l.download),
           ),
@@ -290,53 +317,100 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
     );
   }
 
-  void _showMoreMenu(BuildContext context) {
+  void _showMoreMenu(BuildContext context, List<ToolbarAction> hiddenActions) {
     final l = AppLocalizations.of(context)!;
     final colors = context.appColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tab = ref.read(browserProvider).activeTab;
+    final host = tab.showStartPage ? null : siteZoomHost(tab.url);
 
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
       backgroundColor: colors.surfaceElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(0, 12, 0, 34),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 36,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: colors.border,
-                  borderRadius: BorderRadius.circular(3),
+              if (host != null)
+                Consumer(
+                  builder: (context, ref, _) {
+                    final remembered = ref.watch(
+                      settingsProvider.select(
+                        (settings) => settings.siteZoomLevels.containsKey(host),
+                      ),
+                    );
+                    Future<void> change(bool enabled) async {
+                      try {
+                        await ref
+                            .read(settingsProvider.notifier)
+                            .setSiteZoom(host, enabled ? tab.zoomLevel : null);
+                      } catch (_) {
+                        if (!mounted) return;
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(content: Text(l.siteZoomSaveFailed)),
+                        );
+                      }
+                    }
+
+                    return ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                      ),
+                      title: Text(l.rememberSiteZoom),
+                      subtitle: Text(
+                        '$host · ${l.zoomPercent((tab.zoomLevel * 100).round())}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: IosToggle(value: remembered, onChanged: change),
+                      onTap: () => change(!remembered),
+                    );
+                  },
                 ),
-              ),
-              const SizedBox(height: 16),
-              _SheetItem(
-                icon: Icons.share,
-                iconColor: const Color(0xFF0969DA),
-                label: l.share,
-                isDark: isDark,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  final url = ref.read(browserProvider).activeTab.url;
-                  SharePlus.instance.share(ShareParams(uri: Uri.parse(url)));
-                },
-              ),
-              _SheetItem(
-                icon: Icons.search,
-                iconColor: const Color(0xFF8250DF),
-                label: l.findInPage,
-                isDark: isDark,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _showFindInPage();
-                },
-              ),
+              for (final action in hiddenActions)
+                _SheetItem(
+                  icon: action.icon,
+                  iconColor: colors.fg2,
+                  label: action.label,
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    action.onTap();
+                  },
+                ),
+              if (hiddenActions.isNotEmpty || host != null) const Divider(),
+              if (host != null)
+                _SheetItem(
+                  icon: Icons.share,
+                  iconColor: const Color(0xFF0969DA),
+                  label: l.share,
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    final url = ref.read(browserProvider).activeTab.url;
+                    SharePlus.instance.share(ShareParams(uri: Uri.parse(url)));
+                  },
+                ),
+              if (host != null)
+                _SheetItem(
+                  icon: Icons.search,
+                  iconColor: const Color(0xFF8250DF),
+                  label: l.findInPage,
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showFindInPage();
+                  },
+                ),
               _SheetItem(
                 icon: Icons.desktop_mac,
                 iconColor: const Color(0xFF17A34A),
@@ -347,31 +421,35 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
                 onTap: () {
                   Navigator.pop(ctx);
                   final current = ref.read(settingsProvider).uaMode;
-                  ref.read(settingsProvider.notifier).setUaMode(
+                  ref
+                      .read(settingsProvider.notifier)
+                      .setUaMode(
                         current == UaMode.desktop
                             ? UaMode.mobile
                             : UaMode.desktop,
                       );
-                  _activeController?.reload();
                 },
               ),
-              _SheetItem(
-                icon: Icons.bookmark_add,
-                iconColor: const Color(0xFFE8590C),
-                label: l.addBookmark,
-                isDark: isDark,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  final tab = ref.read(browserProvider).activeTab;
-                  ref.read(bookmarkProvider.notifier).addBookmark(
-                        tab.title.isEmpty ? tab.url : tab.title,
-                        tab.url,
-                      );
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(l.bookmarkAdded)),
-                  );
-                },
-              ),
+              if (host != null)
+                _SheetItem(
+                  icon: Icons.bookmark_add,
+                  iconColor: const Color(0xFFE8590C),
+                  label: l.addBookmark,
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    final tab = ref.read(browserProvider).activeTab;
+                    ref
+                        .read(bookmarkProvider.notifier)
+                        .addBookmark(
+                          tab.title.isEmpty ? tab.url : tab.title,
+                          tab.url,
+                        );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(l.bookmarkAdded)));
+                  },
+                ),
               _SheetItem(
                 icon: Icons.history,
                 iconColor: colors.muted,
@@ -383,12 +461,7 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
                     context,
                     CupertinoPageRoute(builder: (_) => const HistoryScreen()),
                   );
-                  if (url != null) {
-                    ref.read(browserProvider.notifier).hideStartPage(
-                        ref.read(browserProvider).activeTabIndex);
-                    _activeController?.loadUrl(
-                        urlRequest: URLRequest(url: WebUri(url)));
-                  }
+                  if (url != null) _openUrl(url);
                 },
               ),
             ],
@@ -398,60 +471,76 @@ class _BrowserScreenState extends ConsumerState<BrowserScreen>
     );
   }
 
-  void _showFindInPage() {
+  Future<void> _showFindInPage() async {
+    final id = ref.read(browserProvider).activeTab.id;
+    final find = _controllers[id]?.find;
+    if (find == null) return;
     final l = AppLocalizations.of(context)!;
     final colors = context.appColors;
-    showModalBottomSheet(
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: colors.surfaceElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
-        final controller = TextEditingController();
-        return Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: l.findInPageHint,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: colors.border),
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              16 + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    decoration: InputDecoration(
+                      hintText: l.findInPageHint,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                     ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    autofocus: true,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (query) {
+                      if (query.isEmpty) find.clearMatches();
+                    },
+                    onSubmitted: (query) {
+                      if (query.isNotEmpty) find.findAll(find: query);
+                    },
                   ),
-                  autofocus: true,
-                  onSubmitted: (query) {
-                    _activeController?.findAllAsync(find: query);
-                  },
                 ),
-              ),
-              IconButton(
-                icon: Icon(Icons.arrow_upward, color: colors.fg2),
-                onPressed: () =>
-                    _activeController?.findNext(forward: false),
-              ),
-              IconButton(
-                icon: Icon(Icons.arrow_downward, color: colors.fg2),
-                onPressed: () =>
-                    _activeController?.findNext(forward: true),
-              ),
-              IconButton(
-                icon: Icon(Icons.close, color: colors.fg2),
-                onPressed: () {
-                  _activeController?.clearMatches();
-                  Navigator.pop(ctx);
-                },
-              ),
-            ],
+                IconButton(
+                  tooltip: l.previousMatch,
+                  icon: Icon(Icons.arrow_upward, color: colors.fg2),
+                  onPressed: () => find.findNext(forward: false),
+                ),
+                IconButton(
+                  tooltip: l.nextMatch,
+                  icon: Icon(Icons.arrow_downward, color: colors.fg2),
+                  onPressed: () => find.findNext(forward: true),
+                ),
+                IconButton(
+                  tooltip: MaterialLocalizations.of(ctx).closeButtonTooltip,
+                  icon: Icon(Icons.close, color: colors.fg2),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ],
+            ),
           ),
         );
       },
     );
+    if (mounted && _controllers[id]?.find == find) await find.clearMatches();
   }
 }
 
@@ -484,9 +573,11 @@ class _SheetItem extends StatelessWidget {
               icon: icon,
             ),
             const SizedBox(width: 14),
-            Text(
-              label,
-              style: TextStyle(fontSize: 16, color: colors.fg),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 16, color: colors.fg),
+              ),
             ),
           ],
         ),

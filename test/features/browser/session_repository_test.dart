@@ -25,8 +25,15 @@ void main() {
   });
 
   test('save then load round-trips tabs and active index', () async {
+    final lastViewed = DateTime.utc(2025, 1, 2, 3, 4, 5);
     final tabs = [
-      TabModel(url: 'https://a.com', title: 'A', zoomLevel: 1.5, scrollPosition: 100),
+      TabModel(
+        url: 'https://a.com',
+        title: 'A',
+        zoomLevel: 1.5,
+        scrollPosition: 100,
+        lastViewedAt: lastViewed,
+      ),
       TabModel(url: 'https://b.com', title: 'B'),
     ];
     await repo.save(tabs, 1);
@@ -36,8 +43,25 @@ void main() {
     expect(data.tabs[0].url, 'https://a.com');
     expect(data.tabs[0].zoomLevel, 1.5);
     expect(data.tabs[0].scrollPosition, 100.0);
+    expect(data.tabs[0].lastViewedAt, lastViewed);
     expect(data.tabs[1].url, 'https://b.com');
     expect(data.activeIndex, 1);
+  });
+
+  test('load treats legacy tabs without lastViewedAt as viewed now', () async {
+    final db = await dbHelper.database;
+    await db.insert(
+      'settings',
+      {
+        'key': 'session_tabs',
+        'value': '[{"url":"https://a.com","title":"A"}]',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    final before = DateTime.now();
+    final data = await repo.load();
+    expect(data, isNotNull);
+    expect(data!.tabs.single.lastViewedAt.isBefore(before), isFalse);
   });
 
   test('save empty list makes load return null', () async {
@@ -56,5 +80,67 @@ void main() {
     await db.insert('settings', {'key': 'session_tabs', 'value': '{not json'},
         conflictAlgorithm: ConflictAlgorithm.replace);
     expect(await repo.load(), isNull);
+  });
+
+  test('load keeps valid tabs and skips corrupted entries', () async {
+    final db = await dbHelper.database;
+    await db.insert(
+      'settings',
+      {
+        'key': 'session_tabs',
+        'value': '[{"url":"https://a.com","title":"A"},null,"junk",'
+            '{"url":"https://b.com","zoomLevel":"oops",'
+            '"lastViewedAt":1700000000000}]',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    final data = await repo.load();
+    expect(data, isNotNull);
+    expect(data!.tabs.map((tab) => tab.url), ['https://a.com', 'https://b.com']);
+    expect(data.tabs[1].zoomLevel, 1.0);
+    expect(data.activeIndex, 0);
+  });
+
+  test('load clamps an out-of-range active index', () async {
+    final db = await dbHelper.database;
+    await db.insert(
+      'settings',
+      {
+        'key': 'session_tabs',
+        'value': '[{"url":"https://a.com"},{"url":"https://b.com"}]',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'settings',
+      {'key': 'session_active', 'value': '7'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    expect((await repo.load())!.activeIndex, 1);
+
+    await db.insert(
+      'settings',
+      {'key': 'session_active', 'value': '-3'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    expect((await repo.load())!.activeIndex, 0);
+  });
+
+  test('save rolls back both keys when the second write fails', () async {
+    await repo.save([TabModel(url: 'https://a.com', title: 'A')], 0);
+    final db = await dbHelper.database;
+    await db.execute('''
+      CREATE TRIGGER fail_active BEFORE INSERT ON settings
+      WHEN NEW.key = 'session_active'
+      BEGIN SELECT RAISE(ABORT, 'active write failed'); END
+    ''');
+
+    await expectLater(
+      repo.save([TabModel(url: 'https://b.com', title: 'B')], 0),
+      throwsA(isA<DatabaseException>()),
+    );
+
+    final data = await repo.load();
+    expect(data!.tabs.single.url, 'https://a.com');
   });
 }

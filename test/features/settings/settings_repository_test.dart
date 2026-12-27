@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:zoomview/core/database/database_helper.dart';
@@ -26,10 +29,12 @@ void main() {
     final settings = await repo.loadAll();
     expect(settings.uaMode, UaMode.desktop);
     expect(settings.searchEngine, 'Google');
-    expect(settings.homeUrl, 'https://www.google.com');
+    expect(settings.homeUrl, isEmpty);
     expect(settings.viewportWidth, 1920);
     expect(settings.defaultZoom, 1.0);
-    expect(settings.darkMode, true);
+    expect(settings.minZoom, 0.5);
+    expect(settings.showRecentVisits, isTrue);
+    expect(settings.themeMode, ThemeMode.system);
     expect(settings.sessionRestore, true);
   });
 
@@ -48,9 +53,43 @@ void main() {
     expect(settings.homeUrl, 'https://changed.com');
   });
 
+  test('recent visits preference survives settings updates', () async {
+    await repo.set('show_recent_visits', 'false');
+    final settings = await repo.loadAll();
+    expect(settings.copyWith(themeMode: ThemeMode.light).showRecentVisits, isFalse);
+  });
+
   test('session_restore false round-trips', () async {
     await repo.set('session_restore', 'false');
     final settings = await repo.loadAll();
     expect(settings.sessionRestore, false);
+  });
+
+  test('legacy dark_mode values migrate on load', () async {
+    await repo.set('dark_mode', 'true');
+    expect((await repo.loadAll()).themeMode, ThemeMode.dark);
+    await repo.set('dark_mode', 'false');
+    expect((await repo.loadAll()).themeMode, ThemeMode.light);
+  });
+
+  test('theme_mode round-trips and overrides legacy dark_mode', () async {
+    await repo.set('dark_mode', 'true');
+    await repo.set('theme_mode', 'light');
+    expect((await repo.loadAll()).themeMode, ThemeMode.light);
+  });
+
+  test('site zoom levels round-trip via settings key-value storage', () async {
+    await repo.set(
+      SettingsModel.siteZoomLevelsKey,
+      jsonEncode({'example.com': 1.5, 'b.org': 2.0}),
+    );
+    final settings = await repo.loadAll();
+    expect(settings.siteZoomLevels, {'example.com': 1.5, 'b.org': 2.0});
+  });
+
+  test('corrupted site zoom data loads as empty map', () async {
+    await repo.set(SettingsModel.siteZoomLevelsKey, '{broken');
+    final settings = await repo.loadAll();
+    expect(settings.siteZoomLevels, isEmpty);
   });
 }

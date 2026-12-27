@@ -41,14 +41,21 @@ class SearchBarWidget extends StatelessWidget {
           children: [
             Icon(Icons.search, size: 18, color: colors.muted),
             const SizedBox(width: 10),
-            Text(hint, style: TextStyle(fontSize: 15, color: colors.muted)),
+            Expanded(
+              child: Text(
+                hint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 15, color: colors.muted),
+              ),
+            ),
           ],
         ),
       );
     }
 
     return Container(
-      height: 40,
+      constraints: const BoxConstraints(minHeight: 40),
       decoration: BoxDecoration(
         color: colors.urlBg,
         borderRadius: BorderRadius.circular(12),

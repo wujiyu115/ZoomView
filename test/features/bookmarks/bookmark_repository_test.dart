@@ -38,6 +38,16 @@ void main() {
       expect(folders.first.name, 'Child');
     });
 
+    test(
+      'getAllFolders includes nested folders for moving bookmarks',
+      () async {
+        final parentId = await repo.createFolder('Parent');
+        await repo.createFolder('Child', parentId: parentId);
+        final folders = await repo.getAllFolders();
+        expect(folders.map((f) => f.name), containsAll(['Parent', 'Child']));
+      },
+    );
+
     test('deleteFolder', () async {
       final id = await repo.createFolder('ToDelete');
       await repo.deleteFolder(id);
@@ -56,7 +66,11 @@ void main() {
 
     test('addBookmark to folder', () async {
       final folderId = await repo.createFolder('Dev');
-      await repo.addBookmark('GitHub', 'https://github.com', folderId: folderId);
+      await repo.addBookmark(
+        'GitHub',
+        'https://github.com',
+        folderId: folderId,
+      );
       final bookmarks = await repo.getBookmarks(folderId: folderId);
       expect(bookmarks.length, 1);
       expect(bookmarks.first.folderId, folderId);
@@ -85,6 +99,60 @@ void main() {
       await repo.moveBookmark(bookmarks.first.id!, folderId);
       final moved = await repo.getBookmarks(folderId: folderId);
       expect(moved.length, 1);
+    });
+
+    test('reorderBookmarks persists the new order', () async {
+      final folderId = await repo.createFolder('Dev');
+      await repo.addBookmark('A', 'https://a.com', folderId: folderId);
+      await repo.addBookmark('B', 'https://b.com', folderId: folderId);
+      await repo.addBookmark('C', 'https://c.com', folderId: folderId);
+      final before = await repo.getBookmarks(folderId: folderId);
+      final titles = before.map((b) => b.title).toList();
+
+      await repo.reorderBookmarks(
+        before.reversed.map((b) => b.id!).toList(),
+      );
+
+      final after = await repo.getBookmarks(folderId: folderId);
+      expect(after.map((b) => b.title), titles.reversed);
+      expect(after.map((b) => b.sortOrder), [0, 1, 2]);
+    });
+
+    test('reorderBookmarks leaves other folders untouched', () async {
+      final first = await repo.createFolder('First');
+      final second = await repo.createFolder('Second');
+      await repo.addBookmark('A', 'https://a.com', folderId: first);
+      await repo.addBookmark('B', 'https://b.com', folderId: first);
+      await repo.addBookmark('X', 'https://x.com', folderId: second);
+      await repo.addBookmark('Y', 'https://y.com', folderId: second);
+      final otherBefore = await repo.getBookmarks(folderId: second);
+      final firstBefore = await repo.getBookmarks(folderId: first);
+
+      await repo.reorderBookmarks(
+        firstBefore.reversed.map((b) => b.id!).toList(),
+      );
+
+      final firstAfter = await repo.getBookmarks(folderId: first);
+      expect(
+        firstAfter.map((b) => b.title),
+        firstBefore.reversed.map((b) => b.title),
+      );
+      final otherAfter = await repo.getBookmarks(folderId: second);
+      expect(
+        otherAfter.map((b) => [b.title, b.sortOrder]),
+        otherBefore.map((b) => [b.title, b.sortOrder]),
+      );
+    });
+
+    test('reorderBookmarks ignores unknown ids', () async {
+      final folderId = await repo.createFolder('Dev');
+      await repo.addBookmark('A', 'https://a.com', folderId: folderId);
+      final id = (await repo.getBookmarks(folderId: folderId)).first.id!;
+
+      await repo.reorderBookmarks([-1, id]);
+
+      final after = await repo.getBookmarks(folderId: folderId);
+      expect(after.map((b) => b.title), ['A']);
     });
   });
 }

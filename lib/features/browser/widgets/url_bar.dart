@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zoomview/core/database/database_helper.dart';
 import 'package:zoomview/core/app_colors.dart';
 import 'package:zoomview/core/extensions.dart';
+import 'package:zoomview/core/url_resolver.dart';
 import 'package:zoomview/features/history/repositories/history_repository.dart';
 import 'package:zoomview/features/history/models/history_model.dart';
 import 'package:zoomview/features/bookmarks/repositories/bookmark_repository.dart';
 import 'package:zoomview/features/bookmarks/models/bookmark_model.dart';
+import 'package:zoomview/features/settings/providers/settings_provider.dart';
 
-class UrlBar extends StatefulWidget {
+class UrlBar extends ConsumerStatefulWidget {
   final String url;
   final double progress;
   final bool isLoading;
@@ -22,11 +25,22 @@ class UrlBar extends StatefulWidget {
     required this.onSubmitted,
   });
 
+  static _UrlBarState? _active;
+
+  /// Focuses the address bar when it is on screen. Returns false when the bar
+  /// is hidden (fullscreen), so callers can fall back to another search input.
+  static bool focusAddressBar() {
+    final state = _active;
+    if (state == null || !state.mounted) return false;
+    state._focusAddressBar();
+    return true;
+  }
+
   @override
-  State<UrlBar> createState() => _UrlBarState();
+  ConsumerState<UrlBar> createState() => _UrlBarState();
 }
 
-class _UrlBarState extends State<UrlBar> {
+class _UrlBarState extends ConsumerState<UrlBar> {
   late TextEditingController _controller;
   late FocusNode _focusNode;
   bool _isEditing = false;
@@ -34,6 +48,7 @@ class _UrlBarState extends State<UrlBar> {
   OverlayEntry? _overlayEntry;
   List<_Suggestion> _suggestions = [];
   Timer? _debounce;
+  int _searchGeneration = 0;
   final _historyRepo = HistoryRepository(DatabaseHelper.instance);
   final _bookmarkRepo = BookmarkRepository(DatabaseHelper.instance);
 
@@ -43,11 +58,23 @@ class _UrlBarState extends State<UrlBar> {
     _controller = TextEditingController(text: widget.url);
     _focusNode = FocusNode();
     _focusNode.addListener(_onFocusChange);
+    UrlBar._active = this;
+  }
+
+  void _focusAddressBar() {
+    setState(() => _isEditing = true);
+    if (_controller.text == 'about:blank') {
+      _controller.clear();
+    }
+    _controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _controller.text.length,
+    );
+    _focusNode.requestFocus();
   }
 
   void _onFocusChange() {
     if (!_focusNode.hasFocus) {
-      _debounce?.cancel();
       setState(() => _isEditing = false);
       _controller.text = widget.url;
       _dismissOverlay();
@@ -64,7 +91,9 @@ class _UrlBarState extends State<UrlBar> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
+    if (UrlBar._active == this) {
+      UrlBar._active = null;
+    }
     _dismissOverlay();
     _focusNode.removeListener(_onFocusChange);
     _focusNode.dispose();
@@ -72,37 +101,20 @@ class _UrlBarState extends State<UrlBar> {
     super.dispose();
   }
 
-  String _normalizeUrl(String input) {
-    if (input.startsWith('http://') || input.startsWith('https://')) {
-      return input;
-    }
-    final host = input.split('/').first.split(':').first;
-    final isLocal = host == 'localhost' ||
-        host == '127.0.0.1' ||
-        host == '0.0.0.0' ||
-        host.startsWith('192.168.') ||
-        host.startsWith('10.') ||
-        RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(host);
-    final hasPort = RegExp(r':\d').hasMatch(input);
-    final looksLikeHost = input.contains('.') && !input.contains(' ');
-    if (isLocal || hasPort || looksLikeHost) {
-      return '${isLocal ? 'http' : 'https'}://$input';
-    }
-    return 'https://www.google.com/search?q=${Uri.encodeComponent(input)}';
-  }
-
   void _onSearchChanged(String query) {
     _debounce?.cancel();
-    if (query.trim().isEmpty) {
+    final generation = ++_searchGeneration;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
       _dismissOverlay();
       return;
     }
     _debounce = Timer(const Duration(milliseconds: 300), () {
-      _performSearch(query.trim());
+      _performSearch(trimmed, generation);
     });
   }
 
-  Future<void> _performSearch(String query) async {
+  Future<void> _performSearch(String query, int generation) async {
     final results = await Future.wait([
       _historyRepo.search(query),
       _bookmarkRepo.searchBookmarks(query),
@@ -130,7 +142,10 @@ class _UrlBarState extends State<UrlBar> {
       }
     }
 
-    if (!mounted || !_focusNode.hasFocus) return;
+    // A newer keystroke or dismissal won the race; drop these results.
+    if (!mounted || !_focusNode.hasFocus || generation != _searchGeneration) {
+      return;
+    }
     setState(() => _suggestions = merged);
 
     if (merged.isEmpty) {
@@ -145,20 +160,27 @@ class _UrlBarState extends State<UrlBar> {
       _overlayEntry!.markNeedsBuild();
       return;
     }
-    _overlayEntry = OverlayEntry(builder: (_) => _buildOverlay());
+    _overlayEntry = OverlayEntry(builder: _buildOverlay);
     Overlay.of(context).insert(_overlayEntry!);
   }
 
   void _dismissOverlay() {
+    _debounce?.cancel();
+    _searchGeneration++;
     _overlayEntry?.remove();
     _overlayEntry = null;
   }
 
-  Widget _buildOverlay() {
-    final colors = context.appColors;
+  Widget _buildOverlay(BuildContext overlayContext) {
+    final colors = overlayContext.appColors;
     final renderBox = context.findRenderObject() as RenderBox;
+    final barBottom =
+        renderBox.localToGlobal(Offset.zero).dy + renderBox.size.height;
+    final media = MediaQuery.of(overlayContext);
+    // Suggestions stay scrollable in the space the keyboard leaves below the bar.
+    final available = media.size.height - media.viewInsets.bottom - barBottom - 8;
     return Positioned(
-      width: MediaQuery.of(context).size.width - 10,
+      width: media.size.width - 10,
       child: CompositedTransformFollower(
         link: _layerLink,
         showWhenUnlinked: false,
@@ -169,9 +191,17 @@ class _UrlBarState extends State<UrlBar> {
           color: colors.surfaceElevated,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: _suggestions.map((s) => _buildSuggestionTile(s, colors)).toList(),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: available.clamp(0.0, 320.0).toDouble(),
+              ),
+              child: ListView.builder(
+                padding: EdgeInsets.zero,
+                shrinkWrap: true,
+                itemCount: _suggestions.length,
+                itemBuilder: (_, index) =>
+                    _buildSuggestionTile(_suggestions[index], colors),
+              ),
             ),
           ),
         ),
@@ -226,6 +256,12 @@ class _UrlBarState extends State<UrlBar> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    // Only a secure page deserves the lock; http or a start page shows otherwise.
+    final IconData leadingIcon = widget.url.startsWith('https://')
+        ? Icons.lock_outline
+        : widget.url.startsWith('http://')
+            ? Icons.lock_open_outlined
+            : Icons.search;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -241,7 +277,7 @@ class _UrlBarState extends State<UrlBar> {
             ),
             child: Row(
               children: [
-                Icon(Icons.lock_outline, size: 14, color: colors.muted),
+                Icon(leadingIcon, size: 14, color: colors.muted),
                 const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
@@ -262,9 +298,14 @@ class _UrlBarState extends State<UrlBar> {
                     },
                     onChanged: _onSearchChanged,
                     onSubmitted: (value) {
+                      final url = resolveUrlInput(
+                        value,
+                        ref.read(settingsProvider).searchEngine,
+                      );
+                      if (url == null) return;
                       _dismissOverlay();
                       setState(() => _isEditing = false);
-                      widget.onSubmitted(_normalizeUrl(value.trim()));
+                      widget.onSubmitted(url);
                     },
                   ),
                 ),

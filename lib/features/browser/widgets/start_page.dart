@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zoomview/core/extensions.dart';
+import 'package:zoomview/core/url_resolver.dart';
 import 'package:zoomview/core/widgets/colored_icon_box.dart';
 import 'package:zoomview/core/widgets/search_bar_widget.dart';
 import 'package:zoomview/core/widgets/section_header.dart';
+import 'package:zoomview/features/browser/widgets/url_bar.dart';
 import 'package:zoomview/features/history/providers/history_provider.dart';
+import 'package:zoomview/features/settings/providers/settings_provider.dart';
 import 'package:zoomview/l10n/app_localizations.dart';
 
 class StartPage extends ConsumerStatefulWidget {
@@ -38,8 +41,11 @@ class _StartPageState extends ConsumerState<StartPage> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final l = AppLocalizations.of(context)!;
-    final history = ref.watch(historyProvider);
-    final recentItems = history.take(5).toList();
+    final showRecent = ref.watch(settingsProvider.select((s) => s.showRecentVisits));
+    final recentItems = ref.watch(historyProvider).take(showRecent ? 5 : 0).toList();
+    // Icon + gap + one label line, so grid cells grow with the system text size.
+    final quickSiteHeight =
+        56 + 6 + MediaQuery.textScalerOf(context).scale(12) * 1.6;
 
     return Container(
       color: colors.bg,
@@ -62,7 +68,10 @@ class _StartPageState extends ConsumerState<StartPage> {
             ),
             const SizedBox(height: 20),
             GestureDetector(
-              onTap: () => _showSearchDialog(context),
+              onTap: () {
+                if (UrlBar.focusAddressBar()) return;
+                _showSearchDialog(context);
+              },
               child: SearchBarWidget(
                 hint: l.searchOrEnterUrl,
                 pill: true,
@@ -71,14 +80,18 @@ class _StartPageState extends ConsumerState<StartPage> {
             const SizedBox(height: 32),
             SectionHeader(label: l.quickAccess),
             const SizedBox(height: 8),
-            GridView.count(
-              crossAxisCount: 4,
+            GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 16,
-              crossAxisSpacing: 12,
-              childAspectRatio: 0.85,
-              children: _quickAccess.map((site) {
+              itemCount: _quickAccess.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 12,
+                mainAxisExtent: quickSiteHeight,
+              ),
+              itemBuilder: (context, index) {
+                final site = _quickAccess[index];
                 return GestureDetector(
                   onTap: () => widget.onUrlSelected(site.url),
                   child: Column(
@@ -100,7 +113,7 @@ class _StartPageState extends ConsumerState<StartPage> {
                     ],
                   ),
                 );
-              }).toList(),
+              },
             ),
             if (recentItems.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -177,16 +190,11 @@ class _StartPageState extends ConsumerState<StartPage> {
   }
 
   void _handleSearch(String value) {
-    var url = value.trim();
-    if (url.isEmpty) return;
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      if (url.contains('.') && !url.contains(' ')) {
-        url = 'https://$url';
-      } else {
-        url = 'https://www.google.com/search?q=${Uri.encodeComponent(url)}';
-      }
-    }
-    widget.onUrlSelected(url);
+    final url = resolveUrlInput(
+      value,
+      ref.read(settingsProvider).searchEngine,
+    );
+    if (url != null) widget.onUrlSelected(url);
   }
 }
 

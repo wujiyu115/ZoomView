@@ -8,14 +8,20 @@ import 'package:zoomview/features/settings/models/settings_model.dart';
 import 'package:zoomview/features/settings/providers/settings_provider.dart';
 import 'package:zoomview/features/browser/providers/browser_provider.dart';
 
+typedef TabControllers = ({
+  InAppWebViewController web,
+  FindInteractionController find,
+  ValueChanged<double> zoomTo,
+});
+
 class WebViewContainer extends ConsumerStatefulWidget {
   final int tabIndex;
   final String initialUrl;
-  final void Function(InAppWebViewController) onControllerCreated;
+  final ValueChanged<TabControllers> onControllerCreated;
   final void Function(String title, String url)? onPageLoaded;
   final void Function(DownloadStartRequest request)? onDownloadRequested;
   final void Function(String url, String suggestedFilename)?
-      onDownloadUrlDetected;
+  onDownloadUrlDetected;
 
   const WebViewContainer({
     super.key,
@@ -33,86 +39,158 @@ class WebViewContainer extends ConsumerStatefulWidget {
 
 class _WebViewContainerState extends ConsumerState<WebViewContainer> {
   InAppWebViewController? _controller;
+  late final String _tabId;
+  late final SettingsModel _initialSettings;
+  late SettingsModel _appliedSettings;
+  late bool _dark;
+  bool? _appliedDark;
+  Future<void> _pendingSettings = Future.value();
+  final _findController = FindInteractionController();
   double? _baseScale;
-  bool _ignoreZoomChanges = false;
+  bool _waitingForViewport = true;
+  bool _applyingZoom = false;
   int _loadId = 0;
-  double _lastObservedScale = 0;
+  double _appliedZoom = 1.0;
+  Future<void> _zoomQueue = Future.value();
   bool _scrollRestored = false;
 
   @override
   void initState() {
     super.initState();
-    ref.listenManual(settingsProvider.select((s) => s.darkMode), (prev, next) {
-      AppLogger.instance.d('WebView', 'darkMode changed: $prev -> $next');
-      _applyDarkMode(next);
-    });
-  }
-
-  Future<void> _applyDarkMode(bool darkMode) async {
-    final controller = _controller;
-    if (controller == null) return;
-
-    await controller.setSettings(
-      settings: InAppWebViewSettings(
-        algorithmicDarkeningAllowed: darkMode,
-      ),
+    _tabId = ref.read(browserProvider).tabs[widget.tabIndex].id;
+    _initialSettings = _appliedSettings = ref.read(settingsProvider);
+    ref.listenManual(
+      settingsProvider.select((s) => (s.uaMode, s.viewportWidth)),
+      (_, _) => _syncSettings(),
     );
-
-    final scheme = darkMode ? 'dark' : 'light';
-    await controller.removeAllUserScripts();
-    await controller.addUserScript(userScript: UserScript(
-      source: '''
-        (function() {
-          var scheme = '$scheme';
-          var orig = window.matchMedia;
-          window.matchMedia = function(q) {
-            var result = orig.call(window, q);
-            if (q.indexOf('prefers-color-scheme') !== -1) {
-              var forced = q.indexOf(scheme) !== -1;
-              return new Proxy(result, {
-                get: function(target, prop) {
-                  if (prop === 'matches') return forced;
-                  var val = target[prop];
-                  if (typeof val === 'function') return val.bind(target);
-                  return val;
-                }
-              });
-            }
-            return result;
-          };
-          document.documentElement.style.colorScheme = scheme;
-        })();
-      ''',
-      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-    ));
-
-    await controller.reload();
-    AppLogger.instance.i('WebView', 'applied darkMode=$darkMode, scheme=$scheme');
   }
 
   @override
-  Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
-    final ua = settings.uaMode == UaMode.desktop
-        ? AppConstants.desktopUserAgent
-        : AppConstants.mobileUserAgent;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dark = Theme.of(context).brightness == Brightness.dark;
+    _appliedDark ??= _dark;
+    if (_dark != _appliedDark) _syncSettings();
+  }
 
-    final isDark = settings.darkMode;
-    final scheme = isDark ? 'dark' : 'light';
+  int? _pageIndex([int? loadId]) {
+    if (!mounted || (loadId != null && loadId != _loadId)) return null;
+    return ref.read(browserProvider).pageIndex(_tabId);
+  }
 
-    final stealthScript = UserScript(
-      source: '''
+  Future<void> _zoomTo(double zoom) {
+    final next = _zoomQueue.then((_) => _applyZoom(zoom));
+    _zoomQueue = next;
+    return next;
+  }
+
+  Future<void> _applyZoom(double zoom) async {
+    if (_waitingForViewport || _pageIndex() == null) return;
+    final factor = zoom / _appliedZoom;
+    if ((factor - 1).abs() < 0.001) return;
+    final previous = _appliedZoom;
+    _appliedZoom = zoom;
+    _applyingZoom = true;
+    try {
+      await _controller?.zoomBy(zoomFactor: factor, animated: false);
+      await Future<void>.delayed(Duration.zero);
+    } catch (e) {
+      _appliedZoom = previous;
+      AppLogger.instance.w('WebView', 'zoomTo $zoom failed: $e');
+    } finally {
+      _applyingZoom = false;
+    }
+  }
+
+  // Native settings are read-modify-write. Serialize changes across app and OS events.
+  Future<void> _syncSettings() {
+    _pendingSettings = _pendingSettings
+        .then((_) => _applySettings())
+        .catchError(
+          (Object error) =>
+              AppLogger.instance.w('WebView', 'Settings update failed: $error'),
+        );
+    return _pendingSettings;
+  }
+
+  Future<void> _applySettings() async {
+    final controller = _controller;
+    if (!mounted || controller == null) return;
+    final next = ref.read(settingsProvider);
+    final dark = _dark;
+    final desktop = next.uaMode == UaMode.desktop;
+    final reload =
+        next.uaMode != _appliedSettings.uaMode ||
+        (desktop && next.viewportWidth != _appliedSettings.viewportWidth);
+    if (!reload && dark == _appliedDark) return;
+    final loadId = _loadId;
+    final settings = await controller.getSettings();
+    if (!mounted || controller != _controller) return;
+    if (settings != null) {
+      if (reload) {
+        settings.userAgent = desktop
+            ? AppConstants.desktopUserAgent
+            : AppConstants.mobileUserAgent;
+        settings.preferredContentMode = desktop
+            ? UserPreferredContentMode.DESKTOP
+            : UserPreferredContentMode.MOBILE;
+      }
+      settings.forceDark = dark ? ForceDark.ON : ForceDark.OFF;
+      settings.algorithmicDarkeningAllowed = dark;
+      await controller.setSettings(settings: settings);
+      if (!mounted || controller != _controller) return;
+      _appliedSettings = next;
+    }
+    if (dark != _appliedDark) {
+      await controller.removeUserScriptsByGroupName(groupName: _themeGroup);
+      if (!mounted || controller != _controller) return;
+      await controller.addUserScript(userScript: _themeScript(dark));
+      if (!mounted || controller != _controller) return;
+      await controller.evaluateJavascript(source: _pageTheme(dark));
+      _appliedDark = dark;
+    }
+    if (reload && loadId > 0 && _pageIndex(loadId) != null) {
+      await controller.reload();
+    }
+  }
+
+  static const _themeGroup = 'zoomview.theme';
+
+  String _pageTheme(bool dark) =>
+      '''
+    (function() {
+      var scheme = '${dark ? 'dark' : 'light'}';
+      if (!document.documentElement) return;
+      document.documentElement.style.colorScheme = scheme;
+      if (!document.head) return;
+      var meta = document.querySelector('meta[name="color-scheme"]');
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.name = 'color-scheme';
+        document.head.appendChild(meta);
+      }
+      meta.content = scheme;
+    })();
+  ''';
+
+  UserScript _themeScript(bool dark) => UserScript(
+    groupName: _themeGroup,
+    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+    source:
+        '''
+${_pageTheme(dark)}
 (function() {
-  // --- color scheme override ---
-  var scheme = '$scheme';
+  var scheme = '${dark ? 'dark' : 'light'}';
   var orig = window.matchMedia;
   window.matchMedia = function(q) {
     var result = orig.call(window, q);
     if (q.indexOf('prefers-color-scheme') !== -1) {
-      var forced = q.indexOf(scheme) !== -1;
       return new Proxy(result, {
         get: function(target, prop) {
-          if (prop === 'matches') return forced;
+          if (prop === 'matches') {
+            var current = document.documentElement?.style.colorScheme || scheme;
+            return q.indexOf(current) !== -1;
+          }
           var val = target[prop];
           if (typeof val === 'function') return val.bind(target);
           return val;
@@ -121,8 +199,19 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
     }
     return result;
   };
-  document.documentElement.style.colorScheme = scheme;
+})();
+    ''',
+  );
 
+  @override
+  Widget build(BuildContext context) {
+    final settings = _initialSettings;
+    final ua = settings.uaMode == UaMode.desktop
+        ? AppConstants.desktopUserAgent
+        : AppConstants.mobileUserAgent;
+    final stealthScript = UserScript(
+      source: '''
+(function() {
   // --- anti-detection ---
   try { Object.defineProperty(navigator, 'webdriver', {get: () => false}); } catch(e) {}
 
@@ -201,11 +290,19 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
     );
 
     return InAppWebView(
-      initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl.isEmpty ? 'about:blank' : widget.initialUrl)),
-      initialUserScripts: UnmodifiableListView([stealthScript]),
+      findInteractionController: _findController,
+      initialUrlRequest: URLRequest(
+        url: WebUri(
+          widget.initialUrl.isEmpty ? 'about:blank' : widget.initialUrl,
+        ),
+      ),
+      initialUserScripts: UnmodifiableListView([
+        _themeScript(_dark),
+        stealthScript,
+      ]),
       initialSettings: InAppWebViewSettings(
         userAgent: ua,
-        builtInZoomControls: false,
+        builtInZoomControls: true,
         displayZoomControls: false,
         useWideViewPort: true,
         loadWithOverviewMode: true,
@@ -220,99 +317,119 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
         preferredContentMode: settings.uaMode == UaMode.desktop
             ? UserPreferredContentMode.DESKTOP
             : UserPreferredContentMode.MOBILE,
-        forceDark: settings.darkMode ? ForceDark.ON : ForceDark.OFF,
+        forceDark: _dark ? ForceDark.ON : ForceDark.OFF,
         forceDarkStrategy:
             ForceDarkStrategy.PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING,
-        algorithmicDarkeningAllowed: settings.darkMode,
+        algorithmicDarkeningAllowed: _dark,
       ),
       shouldOverrideUrlLoading: (controller, navigationAction) async {
         final uri = navigationAction.request.url;
-        AppLogger.instance.d('Download', 'shouldOverrideUrlLoading: url=$uri isDownload=${uri != null ? _isDownloadUrl(uri) : false}');
+        AppLogger.instance.d(
+          'Download',
+          'shouldOverrideUrlLoading: url=$uri isDownload=${uri != null ? _isDownloadUrl(uri) : false}',
+        );
         if (uri != null && _isDownloadUrl(uri)) {
           final fileName = _extractFileName(uri);
-          AppLogger.instance.i('Download', 'INTERCEPTED download url=$uri fileName=$fileName');
+          AppLogger.instance.i(
+            'Download',
+            'INTERCEPTED download url=$uri fileName=$fileName',
+          );
           widget.onDownloadUrlDetected?.call(uri.toString(), fileName);
           return NavigationActionPolicy.CANCEL;
         }
         return NavigationActionPolicy.ALLOW;
       },
       onReceivedError: (controller, request, error) {
-        AppLogger.instance.e('WebView', 'error: isMainFrame=${request.isForMainFrame} type=${error.type} desc=${error.description} url=${request.url}');
+        AppLogger.instance.e(
+          'WebView',
+          'error: isMainFrame=${request.isForMainFrame} type=${error.type} desc=${error.description} url=${request.url}',
+        );
       },
       onConsoleMessage: (controller, consoleMessage) {
-        AppLogger.instance.d('WebView', 'JS ${consoleMessage.messageLevel}: ${consoleMessage.message}');
+        AppLogger.instance.d(
+          'WebView',
+          'JS ${consoleMessage.messageLevel}: ${consoleMessage.message}',
+        );
       },
       onWebViewCreated: (controller) async {
+        if (!mounted) return;
         _controller = controller;
         controller.addJavaScriptHandler(
           handlerName: 'onDownloadLink',
           callback: (args) {
-            AppLogger.instance.i('Download', 'JS bridge onDownloadLink: args=$args');
+            AppLogger.instance.i(
+              'Download',
+              'JS bridge onDownloadLink: args=$args',
+            );
             if (args.isNotEmpty) {
               final url = args[0].toString();
-              final fileName =
-                  args.length > 1 ? args[1].toString() : 'download';
+              final fileName = args.length > 1
+                  ? args[1].toString()
+                  : 'download';
               widget.onDownloadUrlDetected?.call(url, fileName);
             }
             return null;
           },
         );
-        widget.onControllerCreated(controller);
+        widget.onControllerCreated((
+          web: controller,
+          find: _findController,
+          zoomTo: _zoomTo,
+        ));
+        // Stored settings can arrive while the platform view is being created.
+        await _syncSettings();
+        if (!mounted || controller != _controller) return;
         final s = await controller.getSettings();
-        AppLogger.instance.i('WebView', 'created: forceDark=${s?.forceDark}, algorithmicDarkening=${s?.algorithmicDarkeningAllowed}, darkMode=${settings.darkMode}');
+        AppLogger.instance.i(
+          'WebView',
+          'created: forceDark=${s?.forceDark}, algorithmicDarkening=${s?.algorithmicDarkeningAllowed}, darkMode=$_dark',
+        );
       },
       onLoadStart: (controller, url) {
-        _ignoreZoomChanges = true;
+        final index = _pageIndex();
+        if (index == null || url?.toString() == 'about:blank') return;
+        _waitingForViewport = true;
+        _baseScale = null;
+        _appliedZoom = 1.0;
         _loadId++;
-        ref.read(browserProvider.notifier).setLoading(true);
-        if (url != null) {
-          ref
-              .read(browserProvider.notifier)
-              .updateUrl(widget.tabIndex, url.toString());
-        }
+        final browser = ref.read(browserProvider.notifier);
+        browser.setLoading(index, true);
+        if (url != null) browser.updateUrl(index, url.toString());
       },
       onUpdateVisitedHistory: (controller, url, isReload) {
-        if (url != null) {
-          ref
-              .read(browserProvider.notifier)
-              .updateUrl(widget.tabIndex, url.toString());
+        final index = _pageIndex();
+        if (index != null && url != null) {
+          ref.read(browserProvider.notifier).updateUrl(index, url.toString());
         }
       },
       onLoadStop: (controller, url) async {
-        ref.read(browserProvider.notifier).setLoading(false);
-        if (url != null) {
-          ref
-              .read(browserProvider.notifier)
-              .updateUrl(widget.tabIndex, url.toString());
-        }
+        final index = _pageIndex();
+        if (index == null || url?.toString() == 'about:blank') return;
+        final myLoadId = _loadId;
+        final browser = ref.read(browserProvider.notifier);
+        browser.setLoading(index, false);
+        if (url != null) browser.updateUrl(index, url.toString());
         final title = await controller.getTitle() ?? '';
-        ref.read(browserProvider.notifier).updateTitle(widget.tabIndex, title);
+        final titleIndex = _pageIndex(myLoadId);
+        if (titleIndex == null) return;
+        browser.updateTitle(titleIndex, title);
 
         if (url != null && title.isNotEmpty) {
           widget.onPageLoaded?.call(title, url.toString());
         }
 
-        final isDark = ref.read(settingsProvider).darkMode;
-        final colorScheme = isDark ? 'dark' : 'light';
-        await controller.evaluateJavascript(source: '''
-          document.documentElement.style.colorScheme = '$colorScheme';
-          var csMeta = document.querySelector('meta[name="color-scheme"]');
-          if (!csMeta) {
-            csMeta = document.createElement('meta');
-            csMeta.name = 'color-scheme';
-            document.head.appendChild(csMeta);
-          }
-          csMeta.setAttribute('content', '$colorScheme');
-        ''');
-        AppLogger.instance.d('WebView', 'onLoadStop: injected colorScheme=$colorScheme');
+        await controller.evaluateJavascript(source: _pageTheme(_dark));
 
+        if (_pageIndex(myLoadId) == null) return;
         // Force desktop viewport and enable zoom
         final viewportSettings = ref.read(settingsProvider);
         final viewportWidth = viewportSettings.uaMode == UaMode.desktop
             ? viewportSettings.viewportWidth
             : 0;
         if (viewportWidth > 0) {
-          await controller.evaluateJavascript(source: '''
+          await controller.evaluateJavascript(
+            source:
+                '''
             var meta = document.querySelector('meta[name="viewport"]');
             if (!meta) {
               meta = document.createElement('meta');
@@ -320,17 +437,22 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
               document.head.appendChild(meta);
             }
             meta.setAttribute('content', 'width=$viewportWidth, initial-scale=0.25, maximum-scale=10.0, user-scalable=yes');
-          ''');
+          ''',
+          );
         } else {
-          await controller.evaluateJavascript(source: '''
+          await controller.evaluateJavascript(
+            source: '''
             var meta = document.querySelector('meta[name="viewport"]');
             if (meta) {
               meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=10.0, user-scalable=yes');
             }
-          ''');
+          ''',
+          );
         }
 
-        await controller.evaluateJavascript(source: '''
+        if (_pageIndex(myLoadId) == null) return;
+        await controller.evaluateJavascript(
+          source: '''
           (function() {
             if (window.__dlInterceptorInstalled) return;
             window.__dlInterceptorInstalled = true;
@@ -379,50 +501,49 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
               }
             }, true);
           })();
-        ''');
+        ''',
+        );
 
-        _baseScale = null;
-        _lastObservedScale = 0;
-        final myLoadId = _loadId;
+        if (_pageIndex(myLoadId) == null) return;
         Future.delayed(const Duration(milliseconds: 500), () async {
-          if (!mounted || _loadId != myLoadId) return;
-          _baseScale = _lastObservedScale > 0 ? _lastObservedScale : null;
-          final storedZoom =
-              ref.read(browserProvider).tabs[widget.tabIndex].zoomLevel;
-          if (storedZoom != 1.0 && _controller != null) {
-            await _controller!.zoomBy(
-                zoomFactor: storedZoom, animated: false);
-          }
-          final storedScroll =
-              ref.read(browserProvider).tabs[widget.tabIndex].scrollPosition;
-          if (!_scrollRestored && storedScroll > 0 && _controller != null) {
-            await _controller!
-                .scrollTo(x: 0, y: storedScroll.toInt(), animated: false);
+          final index = _pageIndex(myLoadId);
+          if (index == null || !_waitingForViewport) return;
+          _waitingForViewport = false;
+          final tab = ref.read(browserProvider).tabs[index];
+          // The fitted viewport is 100% even when its native scale is 0.25.
+          await _zoomTo(tab.zoomLevel);
+          if (_pageIndex(myLoadId) == null) return;
+          if (!_scrollRestored && tab.scrollPosition > 0) {
+            await controller.scrollTo(
+              x: 0,
+              y: tab.scrollPosition.toInt(),
+              animated: false,
+            );
+            if (_pageIndex(myLoadId) == null) return;
           }
           _scrollRestored = true;
-          if (mounted && _loadId == myLoadId) {
-            _ignoreZoomChanges = false;
-          }
         });
       },
       onZoomScaleChanged: (controller, oldScale, newScale) {
-        if (newScale <= 0) return;
-        if (_ignoreZoomChanges) {
-          _lastObservedScale = newScale;
+        final index = _pageIndex();
+        if (index == null || newScale <= 0 || !newScale.isFinite) return;
+        if (_waitingForViewport) {
+          _baseScale = newScale;
           return;
         }
-        if (_baseScale == null || _baseScale! <= 0) {
-          _baseScale = oldScale > 0 ? oldScale : newScale;
-          return;
-        }
+        if (_applyingZoom) return;
+        // Use callback units throughout. Android getZoomScale divides by density.
+        _baseScale ??= oldScale > 0 ? oldScale : newScale / _appliedZoom;
+        final currentZoom = ref.read(browserProvider).tabs[index].zoomLevel;
         final logicalZoom = newScale / _baseScale!;
-        final clamped =
-            logicalZoom.clamp(AppConstants.minZoom, AppConstants.maxZoom);
+        final clamped = logicalZoom.clamp(
+          AppConstants.minZoom,
+          AppConstants.maxZoom,
+        );
         final rounded = double.parse(clamped.toStringAsFixed(1));
-        final currentZoom =
-            ref.read(browserProvider).tabs[widget.tabIndex].zoomLevel;
+        _appliedZoom = logicalZoom;
         if ((rounded - currentZoom).abs() >= 0.05) {
-          ref.read(browserProvider.notifier).updateZoom(widget.tabIndex, rounded);
+          ref.read(browserProvider.notifier).updateZoom(index, rounded);
         }
       },
       onNavigationResponse: (controller, navigationResponse) async {
@@ -435,29 +556,39 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
         final mimeType = response.mimeType?.toLowerCase() ?? '';
         final url = response.url;
         final headers = response.headers ?? {};
-        final contentDisposition = headers['Content-Disposition']?.toLowerCase()
-            ?? headers['content-disposition']?.toLowerCase()
-            ?? '';
+        final contentDisposition =
+            headers['Content-Disposition']?.toLowerCase() ??
+            headers['content-disposition']?.toLowerCase() ??
+            '';
         final isAttachment = contentDisposition.contains('attachment');
 
-        AppLogger.instance.d('Download', 'onNavigationResponse: url=$url mime=$mimeType canShow=${navigationResponse.canShowMIMEType} isAttachment=$isAttachment isDownloadUrl=${url != null ? _isDownloadUrl(url) : false}');
+        AppLogger.instance.d(
+          'Download',
+          'onNavigationResponse: url=$url mime=$mimeType canShow=${navigationResponse.canShowMIMEType} isAttachment=$isAttachment isDownloadUrl=${url != null ? _isDownloadUrl(url) : false}',
+        );
 
         if (!navigationResponse.canShowMIMEType ||
             isAttachment ||
             (mimeType.isNotEmpty && !_isWebMimeType(mimeType)) ||
             (url != null && _isDownloadUrl(url))) {
-          final fileName = response.suggestedFilename ??
+          final fileName =
+              response.suggestedFilename ??
               _fileNameFromDisposition(contentDisposition) ??
               (url != null ? _extractFileName(url) : 'download');
-          widget.onDownloadUrlDetected?.call(
-              url?.toString() ?? '', fileName);
+          widget.onDownloadUrlDetected?.call(url?.toString() ?? '', fileName);
+          final loadId = _loadId;
           Future.microtask(() async {
-            if (await controller.canGoBack()) {
+            if (_pageIndex(loadId) == null) return;
+            final canGoBack = await controller.canGoBack();
+            final index = _pageIndex(loadId);
+            if (index == null) return;
+            if (canGoBack) {
               controller.goBack();
             } else {
-              controller.loadUrl(urlRequest: URLRequest(url: WebUri('about:blank')));
-              ref.read(browserProvider.notifier).showStartPageAt(widget.tabIndex);
-              ref.read(browserProvider.notifier).updateUrl(widget.tabIndex, '');
+              controller.loadUrl(
+                urlRequest: URLRequest(url: WebUri('about:blank')),
+              );
+              ref.read(browserProvider.notifier).showStartPageAt(index);
             }
           });
           return NavigationResponseAction.CANCEL;
@@ -465,10 +596,15 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
         return NavigationResponseAction.ALLOW;
       },
       onProgressChanged: (controller, progress) {
-        ref.read(browserProvider.notifier).setProgress(progress / 100.0);
+        final index = _pageIndex();
+        if (index == null) return;
+        ref.read(browserProvider.notifier).setProgress(index, progress / 100.0);
       },
       onDownloadStartRequest: (controller, request) {
-        AppLogger.instance.i('Download', 'onDownloadStartRequest: url=${request.url} mime=${request.mimeType} filename=${request.suggestedFilename} contentLength=${request.contentLength}');
+        AppLogger.instance.i(
+          'Download',
+          'onDownloadStartRequest: url=${request.url} mime=${request.mimeType} filename=${request.suggestedFilename} contentLength=${request.contentLength}',
+        );
         widget.onDownloadRequested?.call(request);
       },
     );
@@ -478,9 +614,25 @@ class _WebViewContainerState extends ConsumerState<WebViewContainer> {
 bool _isDownloadUrl(Uri uri) {
   final path = uri.path.toLowerCase();
   const exts = [
-    '.zip', '.gz', '.tgz', '.bz2', '.xz', '.rar', '.7z',
-    '.apk', '.ipa', '.dmg', '.exe', '.msi', '.pkg', '.deb', '.rpm',
-    '.iso', '.img', '.bin', '.tar',
+    '.zip',
+    '.gz',
+    '.tgz',
+    '.bz2',
+    '.xz',
+    '.rar',
+    '.7z',
+    '.apk',
+    '.ipa',
+    '.dmg',
+    '.exe',
+    '.msi',
+    '.pkg',
+    '.deb',
+    '.rpm',
+    '.iso',
+    '.img',
+    '.bin',
+    '.tar',
   ];
   for (final ext in exts) {
     if (path.endsWith(ext)) return true;
@@ -523,7 +675,10 @@ bool _isWebMimeType(String mimeType) {
 
 String? _fileNameFromDisposition(String disposition) {
   if (disposition.isEmpty) return null;
-  final regex = RegExp(r'''filename\*?=(?:UTF-8''|"?)([^";]+)"?''', caseSensitive: false);
+  final regex = RegExp(
+    r'''filename\*?=(?:UTF-8''|"?)([^";]+)"?''',
+    caseSensitive: false,
+  );
   final match = regex.firstMatch(disposition);
   if (match != null) {
     final name = Uri.decodeFull(match.group(1)!.trim());

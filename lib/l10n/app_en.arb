@@ -29,7 +29,11 @@
   "clearCache": "Clear Cache",
   "cacheCleared": "Cache cleared",
   "appearance": "Appearance",
+  "systemTheme": "Follow System",
+  "lightMode": "Light Mode",
   "darkMode": "Dark Mode",
+  "reorderBookmark": "Reorder bookmark",
+  "bookmarkOrderSaveFailed": "Couldn’t save the bookmark order",
   "about": "About",
   "zoomViewBrowser": "ZoomView Browser",
   "version": "Version {version}",
@@ -42,7 +46,12 @@
   "save": "Save",
   "create": "Create",
   "delete": "Delete",
-  "urlHint": "https://...",
+  "startPage": "Start Page",
+  "homeUrlHint": "Leave blank to use the start page",
+  "invalidHomeUrl": "Enter a valid HTTP or HTTPS address",
+  "previousMatch": "Previous match",
+  "nextMatch": "Next match",
+  "siteZoomSaveFailed": "Couldn’t save the zoom for this site",
   "bookmarks": "Bookmarks",
   "searchBookmarks": "Search bookmarks...",
   "newFolder": "New Folder",
@@ -80,8 +89,22 @@
       "count": {"type": "int"}
     }
   },
+  "inactiveTabs": "Inactive tabs ({count})",
+  "@inactiveTabs": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "inactiveTabsHint": "Tabs you haven’t viewed in 14 days",
+  "rememberSiteZoom": "Remember zoom for this site",
   "newTab": "New Tab",
   "back": "Back",
+  "forward": "Forward",
+  "refresh": "Reload",
+  "zoomIn": "Zoom in",
+  "zoomOut": "Zoom out",
+  "resetZoom": "Reset to default zoom",
+  "showRecentVisits": "Show recent visits on the start page",
   "downloadConfirmTitle": "Download File",
   "download": "Download",
   "downloading": "Downloading...",

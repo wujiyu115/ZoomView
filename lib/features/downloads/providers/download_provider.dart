@@ -5,6 +5,7 @@ import 'package:zoomview/core/logger/app_logger.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_downloader/flutter_downloader.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import 'package:zoomview/core/database/database_helper.dart';
@@ -27,10 +28,48 @@ final isDownloadingProvider = Provider<bool>((ref) {
   return downloads.any((d) => d.status == DownloadStatus.downloading);
 });
 
+String sanitizeDownloadFileName(String fileName) {
+  final segments = fileName.split(RegExp(r'[/\\]'));
+  var name = segments.last.trim();
+  name = name.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*]'), '_');
+  if (name.isEmpty || name == '.' || name == '..') return 'download';
+  return name;
+}
+
+String _normalizeDownloadPath(String path) =>
+    p.normalize(path.replaceAll('\\', '/'));
+
+String uniqueDownloadFileName(String fileName, bool Function(String) exists) {
+  if (!exists(fileName)) return fileName;
+  final dot = fileName.lastIndexOf('.');
+  final base = dot > 0 ? fileName.substring(0, dot) : fileName;
+  final ext = dot > 0 ? fileName.substring(dot) : '';
+  for (var i = 1;; i++) {
+    final candidate = '$base ($i)$ext';
+    if (!exists(candidate)) return candidate;
+  }
+}
+
+bool downloadMatchesTask(DownloadModel download, DownloadTask task) {
+  final filename = task.filename;
+  if (filename == null) return false;
+  final taskPath = _normalizeDownloadPath(p.join(task.savedDir, filename));
+  return download.url == task.url &&
+      _normalizeDownloadPath(download.filePath) == taskPath &&
+      download.status == DownloadStatus.downloading;
+}
+
 class DownloadNotifier extends Notifier<List<DownloadModel>> {
   final _taskToDbId = <String, int>{};
   ReceivePort? _port;
   Timer? _pollTimer;
+  Future<void> _reserveQueue = Future.value();
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final result = _reserveQueue.then((_) => action());
+    _reserveQueue = result.then((_) {}, onError: (_) {});
+    return result;
+  }
 
   @override
   List<DownloadModel> build() {
@@ -75,7 +114,13 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
       _stopPolling();
       return;
     }
-    final tasks = await FlutterDownloader.loadTasks() ?? [];
+    List<DownloadTask> tasks;
+    try {
+      tasks = await FlutterDownloader.loadTasks() ?? [];
+    } catch (e) {
+      AppLogger.instance.w(_log, 'poll tasks failed: $e');
+      return;
+    }
     for (final task in tasks) {
       final dbId = _taskToDbId[task.taskId];
       if (dbId == null) continue;
@@ -84,7 +129,7 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
       final current = state.where((d) => d.id == dbId).firstOrNull;
       if (current == null) continue;
       if (current.downloadedBytes == progress && current.status == dlStatus) continue;
-      _updateState(dbId, dlStatus, progress);
+      await _updateState(dbId, dlStatus, progress);
     }
   }
 
@@ -96,7 +141,7 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
     final dbId = _taskToDbId[taskId];
     if (dbId == null) return;
     final dlStatus = _mapStatus(statusInt);
-    _updateState(dbId, dlStatus, progress.clamp(0, 100));
+    unawaited(_updateState(dbId, dlStatus, progress.clamp(0, 100)));
     if (dlStatus == DownloadStatus.completed || dlStatus == DownloadStatus.failed) {
       _taskToDbId.remove(taskId);
     }
@@ -104,17 +149,17 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
 
   DownloadStatus _mapStatus(int status) {
     return switch (status) {
-      2 => DownloadStatus.downloading,
+      1 || 2 => DownloadStatus.downloading,
       3 => DownloadStatus.completed,
       4 || 5 => DownloadStatus.failed,
       6 => DownloadStatus.paused,
-      _ => DownloadStatus.pending,
+      _ => DownloadStatus.failed,
     };
   }
 
   // --- Shared state update ---
 
-  void _updateState(int dbId, DownloadStatus dlStatus, int progress) {
+  Future<void> _updateState(int dbId, DownloadStatus dlStatus, int progress) async {
     state = state.map((d) {
       if (d.id == dbId) {
         return d.copyWith(
@@ -127,8 +172,8 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
     }).toList();
 
     if (dlStatus == DownloadStatus.completed || dlStatus == DownloadStatus.failed) {
-      _repo.updateStatus(dbId, dlStatus);
-      _repo.updateProgress(dbId, progress);
+      await _repo.updateStatus(dbId, dlStatus);
+      await _repo.updateProgress(dbId, progress);
     }
   }
 
@@ -136,7 +181,13 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
 
   Future<void> load() async {
     state = await _repo.getAll();
-    if (Platform.isAndroid) await _syncRunningTasks();
+    if (Platform.isAndroid) {
+      try {
+        await _syncRunningTasks();
+      } catch (e) {
+        AppLogger.instance.w(_log, 'sync tasks failed: $e');
+      }
+    }
   }
 
   Future<void> _syncRunningTasks() async {
@@ -154,10 +205,9 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
       }
       final mappedDbIds = _taskToDbId.values.toSet();
       final match = state.where((d) =>
-          d.url == task.url &&
-          d.status == DownloadStatus.downloading &&
           d.id != null &&
-          !mappedDbIds.contains(d.id)).toList();
+          !mappedDbIds.contains(d.id) &&
+          downloadMatchesTask(d, task)).toList();
       if (match.isNotEmpty) {
         _taskToDbId[task.taskId] = match.first.id!;
         _applyTaskUpdate(task);
@@ -174,7 +224,7 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
     if (dbId == null) return;
     final dlStatus = _mapStatus(task.status.index);
     final progress = task.progress.clamp(0, 100);
-    _updateState(dbId, dlStatus, progress);
+    unawaited(_updateState(dbId, dlStatus, progress));
     if (dlStatus == DownloadStatus.completed || dlStatus == DownloadStatus.failed) {
       _taskToDbId.remove(task.taskId);
     }
@@ -200,9 +250,10 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
     final dir = Platform.isAndroid
         ? await getExternalStorageDirectory()
         : await getApplicationDocumentsDirectory();
-    final savePath = '${dir!.path}/downloads';
+    final savePath = p.join(dir!.path, 'downloads');
     await Directory(savePath).create(recursive: true);
 
+    fileName = sanitizeDownloadFileName(fileName);
     if (!fileName.contains('.')) {
       final uri = Uri.tryParse(url);
       if (uri != null && _looksLikeZipSource(uri)) {
@@ -210,25 +261,36 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
       }
     }
 
-    final targetFile = File('$savePath/$fileName');
-    if (await targetFile.exists()) {
-      await targetFile.delete();
-      AppLogger.instance.i(_log, 'deleted existing file: $savePath/$fileName');
-    }
+    if (Platform.isAndroid) await _removeOldTasks(url);
 
-    final id = await _repo.addDownload(
-      url: url,
-      fileName: fileName,
-      filePath: '$savePath/$fileName',
-    );
+    late String resolvedFileName;
+    final id = await _serialized(() async {
+      final existingPaths = (await _repo.getAll())
+          .map((d) => _normalizeDownloadPath(d.filePath))
+          .toSet();
+      resolvedFileName = uniqueDownloadFileName(fileName, (candidate) {
+        final path = p.join(savePath, candidate);
+        return existingPaths.contains(_normalizeDownloadPath(path)) ||
+            File(path).existsSync();
+      });
+      final filePath = p.join(savePath, resolvedFileName);
+      final id = await _repo.addDownload(
+        url: url,
+        fileName: resolvedFileName,
+        filePath: filePath,
+      );
+      await _repo.updateStatus(id, DownloadStatus.downloading);
+      return id;
+    });
+    final filePath = p.join(savePath, resolvedFileName);
 
-    await _repo.updateStatus(id, DownloadStatus.downloading);
     await load();
 
     if (Platform.isIOS) {
-      await _downloadWithDart(id, url, '$savePath/$fileName');
+      await _downloadWithDart(id, url, filePath);
     } else {
-      await _downloadWithFlutterDownloader(id, url, savePath, fileName);
+      await _downloadWithFlutterDownloader(
+          id, url, savePath, resolvedFileName);
     }
     await load();
   }
@@ -248,13 +310,14 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
       AppLogger.instance.e(_log, 'failed to get cookies: $e');
     }
 
-    _updateState(dbId, DownloadStatus.downloading, 0);
+    await _updateState(dbId, DownloadStatus.downloading, 0);
 
+    final client = HttpClient();
+    client.userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) '
+        'AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/136.0.7103.56 Mobile/15E148 Safari/604.1';
+    IOSink? activeSink;
+    var fileCreated = false;
     try {
-      final client = HttpClient();
-      client.userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) '
-          'AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/136.0.7103.56 Mobile/15E148 Safari/604.1';
-
       final request = await client.getUrl(Uri.parse(url));
       if (cookieHeader.isNotEmpty) {
         request.headers.set('Cookie', cookieHeader);
@@ -264,7 +327,7 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
 
       if (response.statusCode >= 400) {
         AppLogger.instance.e(_log, 'HTTP ${response.statusCode} for $url');
-        _updateState(dbId, DownloadStatus.failed, 0);
+        await _updateState(dbId, DownloadStatus.failed, 0);
         client.close();
         return;
       }
@@ -273,6 +336,8 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
 
       final file = File(filePath);
       final sink = file.openWrite();
+      activeSink = sink;
+      fileCreated = true;
       final totalBytes = response.contentLength;
       int received = 0;
       int lastReportedPercent = 0;
@@ -284,41 +349,55 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
           final percent = (received * 100 ~/ totalBytes).clamp(0, 100);
           if (percent > lastReportedPercent) {
             lastReportedPercent = percent;
-            _updateState(dbId, DownloadStatus.downloading, percent);
+            await _updateState(dbId, DownloadStatus.downloading, percent);
           }
         }
       }
 
       await sink.flush();
       await sink.close();
+      activeSink = null;
       client.close();
 
       final fileSize = await file.length();
       AppLogger.instance.i(_log, 'completed: received=$received fileSize=$fileSize path=$filePath');
-      _updateState(dbId, DownloadStatus.completed, 100);
+      await _updateState(dbId, DownloadStatus.completed, 100);
     } catch (e) {
       AppLogger.instance.e(_log, 'dart download failed: $e');
-      _updateState(dbId, DownloadStatus.failed, 0);
+      try {
+        await activeSink?.close();
+      } catch (_) {}
+      if (fileCreated) {
+        try {
+          final file = File(filePath);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+      client.close(force: true);
+      await _updateState(dbId, DownloadStatus.failed, 0);
     }
   }
 
   // --- Android: FlutterDownloader ---
 
-  Future<void> _downloadWithFlutterDownloader(
-      int dbId, String url, String savePath, String fileName) async {
+  Future<void> _removeOldTasks(String url) async {
     try {
       final oldTasks = await FlutterDownloader.loadTasks() ?? [];
       for (final t in oldTasks) {
         if (t.url == url && (t.status == DownloadTaskStatus.failed ||
             t.status == DownloadTaskStatus.canceled ||
             t.status == DownloadTaskStatus.complete)) {
-          await FlutterDownloader.remove(taskId: t.taskId, shouldDeleteContent: true);
+          // Keep old content: a repeat download of the same URL uses a new file name.
+          await FlutterDownloader.remove(taskId: t.taskId, shouldDeleteContent: false);
         }
       }
     } catch (e) {
       AppLogger.instance.w(_log, 'failed to clean old tasks: $e');
     }
+  }
 
+  Future<void> _downloadWithFlutterDownloader(
+      int dbId, String url, String savePath, String fileName) async {
     final headers = <String, String>{};
     try {
       final cookies = await CookieManager.instance().getCookies(url: WebUri(url));
@@ -331,20 +410,30 @@ class DownloadNotifier extends Notifier<List<DownloadModel>> {
 
     AppLogger.instance.i(_log, 'enqueue: url=$url fileName=$fileName savePath=$savePath');
 
-    final taskId = await FlutterDownloader.enqueue(
-      url: url,
-      savedDir: savePath,
-      fileName: fileName,
-      headers: headers,
-      showNotification: true,
-      openFileFromNotification: true,
-    );
+    String? taskId;
+    try {
+      taskId = await FlutterDownloader.enqueue(
+        url: url,
+        savedDir: savePath,
+        fileName: fileName,
+        headers: headers,
+        showNotification: true,
+        openFileFromNotification: true,
+      );
+    } catch (e) {
+      AppLogger.instance.e(_log, 'enqueue failed: $e');
+      await _updateState(dbId, DownloadStatus.failed, 0);
+      return;
+    }
 
     AppLogger.instance.i(_log, 'enqueued: taskId=$taskId dbId=$dbId');
 
-    if (taskId != null) {
-      _taskToDbId[taskId] = dbId;
+    if (taskId == null) {
+      AppLogger.instance.e(_log, 'enqueue returned no task id: url=$url');
+      await _updateState(dbId, DownloadStatus.failed, 0);
+      return;
     }
+    _taskToDbId[taskId] = dbId;
     _startPolling();
   }
 

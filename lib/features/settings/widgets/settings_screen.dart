@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:zoomview/core/constants.dart';
 import 'package:zoomview/core/extensions.dart';
 import 'package:zoomview/core/widgets/ios_nav_header.dart';
 import 'package:zoomview/core/widgets/grouped_card.dart';
@@ -57,7 +58,9 @@ class SettingsScreen extends ConsumerWidget {
                         icon: Icons.home,
                         iconColor: const Color(0xFF17A34A),
                         title: l.homePage,
-                        value: settings.homeUrl,
+                        value: settings.homeUrl.isEmpty
+                            ? l.startPage
+                            : settings.homeUrl,
                         onTap: () => _showHomeUrlEditor(context, ref, settings),
                       ),
                       _SettingsRow(
@@ -89,6 +92,8 @@ class SettingsScreen extends ConsumerWidget {
                         iconColor: const Color(0xFF0969DA),
                         title: l.defaultZoom,
                         value: l.zoomPercent((settings.defaultZoom * 100).round()),
+                        onTap: () =>
+                            _showDefaultZoomPicker(context, ref, settings),
                       ),
                       _SettingsRow(
                         icon: Icons.height,
@@ -107,6 +112,17 @@ class SettingsScreen extends ConsumerWidget {
                   SectionHeader(label: l.privacy, useAccentColor: true),
                   GroupedCard(
                     children: [
+                      _SettingsRow(
+                        icon: Icons.history,
+                        iconColor: const Color(0xFF0969DA),
+                        title: l.showRecentVisits,
+                        trailing: IosToggle(
+                          value: settings.showRecentVisits,
+                          onChanged: ref
+                              .read(settingsProvider.notifier)
+                              .setShowRecentVisits,
+                        ),
+                      ),
                       _SettingsRow(
                         icon: Icons.cookie_outlined,
                         iconColor: const Color(0xFFE8590C),
@@ -139,14 +155,16 @@ class SettingsScreen extends ConsumerWidget {
                   GroupedCard(
                     children: [
                       _SettingsRow(
-                        icon: Icons.dark_mode,
+                        icon: Icons.brightness_6,
                         iconColor: const Color(0xFF8250DF),
-                        title: l.darkMode,
-                        trailing: IosToggle(
-                          value: settings.darkMode,
-                          onChanged: (v) =>
-                              ref.read(settingsProvider.notifier).setDarkMode(v),
-                        ),
+                        title: l.appearance,
+                        value: switch (settings.themeMode) {
+                          ThemeMode.system => l.systemTheme,
+                          ThemeMode.light => l.lightMode,
+                          ThemeMode.dark => l.darkMode,
+                        },
+                        onTap: () =>
+                            _showThemeModePicker(context, ref, settings),
                       ),
                     ],
                   ),
@@ -227,29 +245,167 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _showHomeUrlEditor(
-      BuildContext context, WidgetRef ref, SettingsModel settings) {
+    BuildContext context,
+    WidgetRef ref,
+    SettingsModel settings,
+  ) {
     final l = AppLocalizations.of(context)!;
     final controller = TextEditingController(text: settings.homeUrl);
+    String? error;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l.homePageUrl),
-        content: TextField(
-          controller: controller,
-          decoration: InputDecoration(hintText: l.urlHint),
-          keyboardType: TextInputType.url,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(l.cancel),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(l.homePageUrl),
+          content: TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              hintText: l.homeUrlHint,
+              errorText: error,
+              errorMaxLines: 2,
+            ),
+            keyboardType: TextInputType.url,
           ),
-          TextButton(
-            onPressed: () {
-              ref.read(settingsProvider.notifier).setHomeUrl(controller.text);
-              Navigator.pop(ctx);
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l.cancel),
+            ),
+            TextButton(
+              onPressed: () {
+                final normalized = _normalizeHomeUrl(controller.text);
+                if (normalized == null) {
+                  setState(() => error = l.invalidHomeUrl);
+                  return;
+                }
+                ref.read(settingsProvider.notifier).setHomeUrl(normalized);
+                Navigator.pop(ctx);
+              },
+              child: Text(l.save),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Blank input clears the home page back to the built-in start page.
+  String? _normalizeHomeUrl(String input) {
+    final text = input.trim();
+    if (text.isEmpty) return '';
+    if (RegExp(r'\s').hasMatch(text)) return null;
+    // A colon followed by a digit is a port, not a scheme.
+    final scheme = RegExp(
+      r'^([a-zA-Z][a-zA-Z0-9+.-]*):(?!\d)',
+    ).firstMatch(text);
+    if (scheme != null &&
+        scheme.group(1)!.toLowerCase() != 'http' &&
+        scheme.group(1)!.toLowerCase() != 'https') {
+      return null;
+    }
+    final uri = Uri.tryParse(scheme == null ? 'https://$text' : text);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    final host = uri.host;
+    final validHost =
+        host == 'localhost' ||
+        RegExp(
+          r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$',
+        ).hasMatch(host);
+    if (!validHost) return null;
+    return uri.toString();
+  }
+
+  void _showDefaultZoomPicker(
+    BuildContext context,
+    WidgetRef ref,
+    SettingsModel settings,
+  ) {
+    final l = AppLocalizations.of(context)!;
+    final minZoom = settings.minZoom;
+    final maxZoom = settings.maxZoom;
+    var draft = settings.defaultZoom.clamp(minZoom, maxZoom).toDouble();
+    final divisions = ((maxZoom - minZoom) / AppConstants.zoomStep).round();
+    String percent(double zoom) => l.zoomPercent((zoom * 100).round());
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(l.defaultZoom),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                percent(draft),
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              Slider(
+                value: draft,
+                min: minZoom,
+                max: maxZoom,
+                divisions: divisions > 0 ? divisions : null,
+                label: percent(draft),
+                semanticFormatterCallback: (v) => percent(v),
+                onChanged: (v) =>
+                    setState(() => draft = double.parse(v.toStringAsFixed(1))),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l.cancel),
+            ),
+            TextButton(
+              onPressed: () {
+                ref.read(settingsProvider.notifier).setDefaultZoom(draft);
+                Navigator.pop(ctx);
+              },
+              child: Text(l.save),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showThemeModePicker(
+    BuildContext context,
+    WidgetRef ref,
+    SettingsModel settings,
+  ) {
+    final l = AppLocalizations.of(context)!;
+    showDialog(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(l.appearance),
+        children: [
+          RadioGroup<ThemeMode>(
+            groupValue: settings.themeMode,
+            onChanged: (v) {
+              if (v != null) {
+                ref.read(settingsProvider.notifier).setThemeMode(v);
+                Navigator.pop(ctx);
+              }
             },
-            child: Text(l.save),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                (ThemeMode.system, l.systemTheme),
+                (ThemeMode.light, l.lightMode),
+                (ThemeMode.dark, l.darkMode),
+              ]
+                  .map((e) => RadioListTile<ThemeMode>(
+                        title: Text(e.$2),
+                        value: e.$1,
+                      ))
+                  .toList(),
+            ),
           ),
         ],
       ),
@@ -257,7 +413,10 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _showViewportPicker(
-      BuildContext context, WidgetRef ref, SettingsModel settings) {
+    BuildContext context,
+    WidgetRef ref,
+    SettingsModel settings,
+  ) {
     final l = AppLocalizations.of(context)!;
     showDialog(
       context: context,
@@ -316,30 +475,43 @@ class _SettingsRow extends StatelessWidget {
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Row(
-          children: [
-            ColoredIconBox.settings(color: iconColor, icon: icon),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(title, style: TextStyle(fontSize: 15, color: colors.fg)),
-                  if (subtitle != null)
-                    Text(subtitle!, style: TextStyle(fontSize: 12, color: colors.muted)),
-                ],
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            children: [
+              ColoredIconBox.settings(color: iconColor, icon: icon),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(title, style: TextStyle(fontSize: 15, color: colors.fg)),
+                    if (subtitle != null)
+                      Text(subtitle!, style: TextStyle(fontSize: 12, color: colors.muted)),
+                  ],
+                ),
               ),
-            ),
-            ?trailing,
-            if (value != null && trailing == null) ...[
-              Text(value!, style: TextStyle(fontSize: 14, color: colors.muted)),
-              const SizedBox(width: 4),
-              Icon(Icons.chevron_right, size: 16, color: colors.border),
+              ?trailing,
+              if (value != null && trailing == null) ...[
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * 0.4,
+                  ),
+                  child: Text(
+                    value!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(fontSize: 14, color: colors.muted),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right, size: 16, color: colors.border),
+              ],
+              if (onTap != null && value == null && trailing == null)
+                Icon(Icons.chevron_right, size: 16, color: colors.border),
             ],
-            if (onTap != null && value == null && trailing == null)
-              Icon(Icons.chevron_right, size: 16, color: colors.border),
-          ],
+          ),
         ),
       ),
     );

@@ -70,7 +70,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appearance => 'Appearance';
 
   @override
+  String get systemTheme => 'Follow System';
+
+  @override
+  String get lightMode => 'Light Mode';
+
+  @override
   String get darkMode => 'Dark Mode';
+
+  @override
+  String get reorderBookmark => 'Reorder bookmark';
+
+  @override
+  String get bookmarkOrderSaveFailed => 'Couldn’t save the bookmark order';
 
   @override
   String get about => 'About';
@@ -96,7 +108,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get delete => 'Delete';
 
   @override
-  String get urlHint => 'https://...';
+  String get startPage => 'Start Page';
+
+  @override
+  String get homeUrlHint => 'Leave blank to use the start page';
+
+  @override
+  String get invalidHomeUrl => 'Enter a valid HTTP or HTTPS address';
+
+  @override
+  String get previousMatch => 'Previous match';
+
+  @override
+  String get nextMatch => 'Next match';
+
+  @override
+  String get siteZoomSaveFailed => 'Couldn’t save the zoom for this site';
 
   @override
   String get bookmarks => 'Bookmarks';
@@ -198,10 +225,39 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String inactiveTabs(int count) {
+    return 'Inactive tabs ($count)';
+  }
+
+  @override
+  String get inactiveTabsHint => 'Tabs you haven’t viewed in 14 days';
+
+  @override
+  String get rememberSiteZoom => 'Remember zoom for this site';
+
+  @override
   String get newTab => 'New Tab';
 
   @override
   String get back => 'Back';
+
+  @override
+  String get forward => 'Forward';
+
+  @override
+  String get refresh => 'Reload';
+
+  @override
+  String get zoomIn => 'Zoom in';
+
+  @override
+  String get zoomOut => 'Zoom out';
+
+  @override
+  String get resetZoom => 'Reset to default zoom';
+
+  @override
+  String get showRecentVisits => 'Show recent visits on the start page';
 
   @override
   String get downloadConfirmTitle => 'Download File';

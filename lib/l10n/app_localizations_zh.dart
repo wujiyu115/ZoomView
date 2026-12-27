@@ -70,7 +70,19 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appearance => '外观';
 
   @override
+  String get systemTheme => '跟随系统';
+
+  @override
+  String get lightMode => '浅色模式';
+
+  @override
   String get darkMode => '深色模式';
+
+  @override
+  String get reorderBookmark => '拖动调整书签顺序';
+
+  @override
+  String get bookmarkOrderSaveFailed => '未能保存书签顺序';
 
   @override
   String get about => '关于';
@@ -96,7 +108,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get delete => '删除';
 
   @override
-  String get urlHint => 'https://...';
+  String get startPage => '起始页';
+
+  @override
+  String get homeUrlHint => '留空使用内置起始页';
+
+  @override
+  String get invalidHomeUrl => '请输入有效的 HTTP 或 HTTPS 网址';
+
+  @override
+  String get previousMatch => '上一个匹配项';
+
+  @override
+  String get nextMatch => '下一个匹配项';
+
+  @override
+  String get siteZoomSaveFailed => '未能保存此网站的缩放比例';
 
   @override
   String get bookmarks => '书签';
@@ -197,10 +224,39 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String inactiveTabs(int count) {
+    return '闲置标签页（$count）';
+  }
+
+  @override
+  String get inactiveTabsHint => '已连续 14 天未查看的标签页';
+
+  @override
+  String get rememberSiteZoom => '记住此网站的缩放比例';
+
+  @override
   String get newTab => '新标签页';
 
   @override
   String get back => '返回';
+
+  @override
+  String get forward => '前进';
+
+  @override
+  String get refresh => '刷新';
+
+  @override
+  String get zoomIn => '放大';
+
+  @override
+  String get zoomOut => '缩小';
+
+  @override
+  String get resetZoom => '恢复默认缩放';
+
+  @override
+  String get showRecentVisits => '在起始页显示最近访问';
 
   @override
   String get downloadConfirmTitle => '下载文件';

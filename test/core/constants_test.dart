@@ -2,9 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zoomview/core/constants.dart';
 
 void main() {
-  test('desktop UA contains Windows and Chrome', () {
-    expect(AppConstants.desktopUserAgent, contains('Windows NT'));
-    expect(AppConstants.desktopUserAgent, contains('Chrome'));
+  test('desktop UA uses Safari on macOS', () {
+    expect(AppConstants.desktopUserAgent, contains('Macintosh'));
+    expect(AppConstants.desktopUserAgent, contains('Safari/'));
   });
 
   test('zoom range is valid', () {
